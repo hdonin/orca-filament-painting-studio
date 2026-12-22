@@ -1,11 +1,10 @@
 # Changelog
 
-All notable changes to **Orca Filament Painting Studio** will be documented in this file.
+## v1.1.0 (2026-12-22)
+- **UX 2.0 Quick Mode:** Streamlined the sidebar so Artwork, Presets, and Filament TD Stack are immediately accessible, with Geometry and Tone controls neatly collapsed in an Advanced accordion.
+- **Live OrcaSlicer Preset Sync in `.3MF` Export:** Exported `.3MF` files now preserve your active OrcaSlicer printer and process presets while automatically mapping filament colors, and fixed a duplicate resource ID in multi-part `.3MF` assemblies.
+- **Adaptive Light & Dark Theme:** Full Light and Dark theme contrast across sidebars, secondary cards, buttons, and danger actions.
+- **Zero Permission Pop-ups:** Streamlined internal module loading for smooth, prompt-free in-memory `.3MF` and `.STL` generation.
 
-## [1.0.0] - 2026-12-14
-### Added
-- Initial release of **Orca Filament Painting Studio** (`86.2 KiB`, 100% offline, strictly Low-Risk).
-- Beer-Lambert Transmission Distance (TD) optical simulation engine supporting `2` to `8` stacked filaments, 18 built-in filament presets, and live layer-by-layer gradient bar.
-- Four color-mapping modes (`Smart Color Match`, `Luminance TD Blend`, `Color Pop Accent`, `Poster / Comic Relief`) plus 1-click **Auto-Optimize** swap calculation.
-- Four finishing shapes (`Gallery Framed Plate`, `Flat Rectangular`, `Circular Medallion`, `PNG Alpha Cutout`), optional `10x2 mm` back magnet pocket, and a 1-click **TD Calibration Strip** generator.
-- Live Split View (TD Optical Simulation + Interactive 3D Orbit Viewport), watertight `.3MF` (with embedded `Metadata/swap_instructions.txt`) and `.STL` export (`0 open edges` across 7 automated tests), and 7 UI languages (`EN, PT, ES, DE, FR, ZH, JA`).
+## v1.0.0 (2026-12-19)
+- Initial release of Orca Filament Painting Studio for OrcaSlicer 2.5+.

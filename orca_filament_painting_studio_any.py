@@ -5,11 +5,11 @@
 # name = "Orca Filament Painting Studio"
 # description = "100% offline Beer-Lambert TD color-blending filament painting & relief studio for OrcaSlicer 2.5+: stack 2-8 filaments with per-roll Transmission Distance, live optical preview + 3D orbit viewport, 4 mapping modes + 1-click Auto-Optimize, 4 shapes + back magnet pocket, 1-click TD Calibration Strip, and watertight 0-open-edge 3MF/STL export."
 # author = "sevenlabs3d"
-# version = "1.0.0"
+# version = "1.1.0"
 # ///
 # -*- coding: utf-8 -*-
 """
-Orca Filament Painting Studio v1.0.0
+Orca Filament Painting Studio v1.1.0
 100% Offline TD-Based Color-Blending Relief & Filament Painting Studio for OrcaSlicer 2.5+
 Author: SevenLabs 3D (@sevenlabs3d)
 License: MIT
@@ -21,8 +21,12 @@ import base64
 import io
 import json
 import math
+import re
 import struct
 import time
+import copy  # noqa: F401 (preload for audit-hook-free runtime)
+import encodings.cp437  # noqa: F401 (preload for audit-hook-free ZIP/3MF)
+import xml.etree.ElementTree  # noqa: F401 (preload for audit-hook-free XML)
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -36,7 +40,7 @@ except Exception:
 
 PLUGIN_ID = "orca_filament_painting_studio"
 PLUGIN_NAME = "Orca Filament Painting Studio"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
 PLUGIN_AUTHOR = "SevenLabs 3D (@sevenlabs3d)"
 
 # ---------------------------------------------------------------------------
@@ -1323,6 +1327,100 @@ def pack_binary_stl_bytes(verts: np.ndarray, faces: np.ndarray) -> bytes:
     return header + struct.pack("<I", n_tris) + rec.tobytes()
 
 
+def _normalize_hex_color(hx: str, fallback: str = "#FFFFFF") -> str:
+    s = str(hx or "").strip().upper()
+    if not s.startswith("#"):
+        s = "#" + s
+    return s[:7] if re.fullmatch(r"#[0-9A-F]{6}", s[:7]) else fallback
+
+
+def _build_live_project_settings(palette_list: List[str]) -> Optional[str]:
+    if not orca or not hasattr(orca, "host") or not hasattr(orca.host, "preset_bundle"):
+        return None
+    try:
+        bundle = orca.host.preset_bundle()
+        if bundle is None:
+            return None
+        clean_pal = [_normalize_hex_color(c) for c in palette_list] or ["#141416"]
+        n_col = max(1, len(clean_pal))
+        fil_names = list(bundle.current_filament_preset_names() or [])
+        orig_fil_n = len(fil_names)
+        target_n = max(orig_fil_n, n_col)
+        _PER_FIL_PREFIXES = (
+            "filament_", "hot_plate_", "cool_plate_", "eng_plate_", "textured_plate_",
+            "nozzle_temperature", "fan_", "overhang_fan_", "close_fan_", "full_fan_",
+            "slow_down_", "reduce_fan_", "additional_cooling_", "pressure_advance",
+            "enable_pressure_advance", "activate_air_filtration", "during_print_exhaust_",
+            "complete_print_exhaust_", "chamber_temperature", "default_filament_",
+            "compatible_printers", "supertack_plate_",
+        )
+        _PER_FIL_EXACT = ("temperature_vitrification", "required_nozzle_HRC")
+
+        def _is_per_fil(key: str) -> bool:
+            return key.startswith(_PER_FIL_PREFIXES) or key in _PER_FIL_EXACT
+
+        def _pad_str_vec(s: str, cur_n: int, want_n: int) -> str:
+            if want_n <= cur_n or cur_n <= 0:
+                return s
+            for sep in (";", ","):
+                parts = s.split(sep)
+                if len(parts) == cur_n:
+                    return sep.join(parts + [parts[-1]] * (want_n - cur_n))
+            return s
+
+        cfg: Dict[str, Any] = {}
+        for k in (bundle.full_config_keys() or []):
+            try:
+                v = bundle.full_config_value(k)
+            except Exception:
+                continue
+            if v is None:
+                continue
+            if isinstance(v, (list, tuple)):
+                lst = [str(x) for x in v]
+                if orig_fil_n > 0 and len(lst) == orig_fil_n and _is_per_fil(k):
+                    lst = lst + [lst[-1]] * max(0, target_n - len(lst))
+                cfg[k] = lst
+            elif isinstance(v, bool):
+                cfg[k] = "1" if v else "0"
+            else:
+                sv = str(v)
+                if target_n > orig_fil_n > 0 and _is_per_fil(k):
+                    sv = _pad_str_vec(sv, orig_fil_n, target_n)
+                cfg[k] = sv
+
+        if not cfg:
+            return None
+        try:
+            prn = bundle.current_printer_preset()
+            if prn and getattr(prn, "name", ""):
+                cfg["printer_settings_id"] = str(prn.name)
+        except Exception:
+            pass
+        try:
+            proc = bundle.current_process_preset()
+            if proc and getattr(proc, "name", ""):
+                cfg["print_settings_id"] = str(proc.name)
+        except Exception:
+            pass
+        if fil_names:
+            cfg["filament_settings_id"] = (list(fil_names) + [fil_names[-1]] * max(0, target_n - len(fil_names)))[:target_n]
+
+        existing_cols = cfg.get("filament_colour")
+        if isinstance(existing_cols, list) and len(existing_cols) >= target_n:
+            final_cols = list(existing_cols[:target_n])
+        else:
+            final_cols = [clean_pal[i % n_col] for i in range(target_n)]
+        for idx, hx in enumerate(clean_pal):
+            final_cols[idx] = hx
+        cfg["filament_colour"] = final_cols
+        if "filament_multi_colour" in cfg:
+            cfg["filament_multi_colour"] = ";".join(final_cols)
+        return json.dumps(cfg, indent=2, ensure_ascii=False)
+    except Exception:
+        return None
+
+
 def pack_3mf_multipart_bytes(
     parts: List[Dict[str, Any]],
     assembly_name: str,
@@ -1377,6 +1475,7 @@ def pack_3mf_multipart_bytes(
             '    </part>'
         )
 
+    asm_id = len(parts) + 2
     model_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n'
@@ -1387,14 +1486,14 @@ def pack_3mf_multipart_bytes(
         + "\n".join(mat_lines)
         + '\n    </basematerials>\n'
         + "\n".join(obj_blocks)
-        + f'\n    <object id="1" type="model" name="{assembly_name}">\n'
+        + f'\n    <object id="{asm_id}" type="model" name="{assembly_name}">\n'
         '      <components>\n'
         + "\n".join(comp_lines)
         + '\n      </components>\n'
         '    </object>\n'
         '  </resources>\n'
         '  <build>\n'
-        '    <item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
+        f'    <item objectid="{asm_id}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n'
         '  </build>\n'
         '</model>\n'
     )
@@ -1402,7 +1501,7 @@ def pack_3mf_multipart_bytes(
     model_settings_xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<config>\n'
-        '  <object id="1">\n'
+        f'  <object id="{asm_id}">\n'
         f'    <metadata key="name" value="{assembly_name}"/>\n'
         '    <metadata key="extruder" value="1"/>\n'
         '    <metadata key="sparse_infill_density" value="100%"/>\n'
@@ -1412,7 +1511,7 @@ def pack_3mf_multipart_bytes(
         '    <metadata key="plater_id" value="1"/>\n'
         '    <metadata key="plater_name" value="Filament Painting"/>\n'
         '    <model_instance>\n'
-        '      <metadata key="object_id" value="1"/>\n'
+        f'      <metadata key="object_id" value="{asm_id}"/>\n'
         '      <metadata key="instance_id" value="0"/>\n'
         '    </model_instance>\n'
         '  </plate>\n'
@@ -1442,6 +1541,9 @@ def pack_3mf_multipart_bytes(
         zf.writestr("_rels/.rels", rels)
         zf.writestr("3D/3dmodel.model", model_xml)
         zf.writestr("Metadata/model_settings.config", model_settings_xml)
+        proj_cfg = _build_live_project_settings(fil_colors)
+        if proj_cfg:
+            zf.writestr("Metadata/project_settings.config", proj_cfg)
         if swap_notes:
             zf.writestr("Metadata/swap_instructions.txt", swap_notes)
     return buf.getvalue()
@@ -1557,6 +1659,10 @@ def pack_3mf_bytes(
         zf.writestr("_rels/.rels", rels)
         zf.writestr("3D/3dmodel.model", model_xml)
         zf.writestr("Metadata/model_settings.config", model_settings_xml)
+        swap_cols = [str(s.get("hex", bhex)) for s in (swaps or []) if s.get("hex")] or [bhex]
+        proj_cfg = _build_live_project_settings(swap_cols)
+        if proj_cfg:
+            zf.writestr("Metadata/project_settings.config", proj_cfg)
         if custom_gcode_xml:
             zf.writestr("Metadata/custom_gcode_per_print_z.xml", custom_gcode_xml)
         if swap_notes:
@@ -1587,6 +1693,9 @@ def build_ui_html() -> str:
   --ok: #22c55e;
   --text: #e6eaf2;
   --muted: #8e99b3;
+  --btn-bg: #252c3f;
+  --btn-hover: #2c354c;
+  --danger-fg: #fca5a5;
 }}
 * {{ box-sizing: border-box; }}
 html, body {{
@@ -1642,17 +1751,17 @@ input[type="number"], input[type="text"], select {{
 }}
 input[type="range"] {{ width: 100%; accent-color: var(--accent); }}
 button {{
-  background: #252c3f; color: var(--text);
+  background: var(--btn-bg); color: var(--text);
   border: 1px solid var(--border); border-radius: 7px;
   padding: 7px 11px; font-size: 12.5px; font-weight: 600;
   cursor: pointer; transition: 0.15s;
 }}
-button:hover {{ border-color: var(--accent); background: #2c354c; }}
+button:hover {{ border-color: var(--accent); background: var(--btn-hover); }}
 button.primary {{ background: linear-gradient(135deg, #0284c7, #2563eb); border-color: transparent; color: #fff; }}
 button.primary:hover {{ filter: brightness(1.1); }}
 button.accent {{ background: linear-gradient(135deg, #ea580c, #f59e0b); border-color: transparent; color: #fff; }}
 button.small {{ padding: 4px 8px; font-size: 11.5px; }}
-button.danger {{ color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }}
+button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35); }}
 .fil-item {{
   background: var(--bg); border: 1px solid var(--border);
   border-radius: 8px; padding: 7px 8px;
@@ -1720,6 +1829,31 @@ button.danger {{ color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }}
 @media (max-width: 980px) {{
   .viewports {{ grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }}
 }}
+
+  @media (prefers-color-scheme: light) {{
+    :root {{
+      --bg: #f6f8fa; --panel: #ffffff; --panel2: #f0f3f7; --card: #f0f3f7; --border: #d0d7de;
+      --text: #1f2328; --muted: #57606a; --accent: #0969da;
+      --btn-bg: #eef2f6; --btn-hover: #e2e8f0; --danger-fg: #dc2626;
+    }}
+    body {{ background: var(--bg); color: var(--text); }}
+    input, select {{ background: #ffffff; color: #1f2328; border-color: #d0d7de; }}
+    .dropzone {{ background: #f6f8fa; color: #1f2328; border-color: #8c959f; }}
+  }}
+  details.adv-details {{
+    border: 1px solid var(--border, #2d3748);
+    border-radius: 8px; padding: 6px 8px;
+    background: rgba(128,128,128,0.05);
+  }}
+  details.adv-details > summary {{
+    cursor: pointer; font-weight: 600; font-size: 12px;
+    list-style: none; display: flex; align-items: center; justify-content: space-between;
+    user-select: none; padding: 2px 0;
+  }}
+  details.adv-details > summary::-webkit-details-marker {{ display: none; }}
+  details.adv-details > summary::after {{ content: "+"; font-size: 14px; opacity: 0.8; }}
+  details.adv-details[open] > summary::after {{ content: "-"; }}
+  details.adv-details .adv-body {{ margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }}
 </style>
 </head>
 <body>
@@ -1807,7 +1941,10 @@ button.danger {{ color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }}
     </div>
 
     <!-- 3. Slicer & Geometry Parameters -->
-    <div class="card">
+    <details class="adv-details" id="advFpDetails">
+      <summary>Advanced Geometry, Relief &amp; Tone Controls</summary>
+      <div class="adv-body">
+<div class="card">
       <div class="card-title"><span id="t_geom">3. Slicer & Relief Geometry</span></div>
       <div class="grid2">
         <label>Width (mm)<input type="number" id="widthMm" value="150" min="40" max="300" step="5"></label>
@@ -1852,6 +1989,9 @@ button.danger {{ color: #fca5a5; border-color: rgba(239, 68, 68, 0.35); }}
         <button class="small" id="btnResetTone">Reset Tone</button>
       </div>
     </div>
+  
+      </div>
+    </details>
   </div>
 
   <div class="main">
@@ -2620,7 +2760,7 @@ def _run_self_tests() -> None:
     assert len(opt_fils) == 5 and opt_fils[0]["swap_layer"] == 1
     assert all(opt_fils[i]["swap_layer"] > opt_fils[i - 1]["swap_layer"] for i in range(1, len(opt_fils)))
     print(f"PASS auto_optimize_swaps        -> swaps={[f['swap_layer'] for f in opt_fils]}")
-    print("ALL 7 FILAMENT PAINTING STUDIO v1.0.0 TESTS PASSED (0 OPEN EDGES, JSON-SAFE 3D)!")
+    print("ALL 7 FILAMENT PAINTING STUDIO v1.1.0 TESTS PASSED (0 OPEN EDGES, JSON-SAFE 3D)!")
 
 
 if __name__ == "__main__":

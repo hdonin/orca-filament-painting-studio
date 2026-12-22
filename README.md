@@ -1,23 +1,17 @@
-# Orca Filament Painting Studio (`v1.0.0`)
+# Orca Filament Painting Studio v1.1.0
 
-**100% Offline TD-Based Color-Blending Relief & Filament Painting Studio for OrcaSlicer 2.5+** — crafted by **SevenLabs 3D (`@sevenlabs3d`)**.
+Turn any photo, illustration, or PNG cutout into a HueForge-style 3D filament painting directly inside **OrcaSlicer 2.5+** — 100% offline.
 
-## Highlights
-- **Beer-Lambert Optical TD Blending**: Stack `2` to `8` filaments with per-roll Transmission Distance (`TD mm`) and exact layer swaps (`AMS` or single-extruder `M600` pause).
-- **4 Mapping Modes + Auto-Optimize**: `Smart Color Match`, `Luminance TD Blend`, `Color Pop Accent`, and `Poster / Comic Relief` + 1-click histogram-based swap optimizer.
-- **4 Shapes + Magnet Pocket + TD Calibration Strip**: Framed Plate, Flat Rect, Circular Medallion, PNG Alpha Cutout, optional `10x2 mm` back magnet pocket, and a 10-step TD Calibration Strip generator.
-- **Watertight & Strictly Low-Risk**: `86.2 KiB` single-file plugin, 100% offline, `0 open edges` verified across all 7 tests, dark-mode Ultrawide UI in 7 languages.
+## Features
+- **Optical TD Blending Simulation:** Beer-Lambert / Kubelka-Munk Transmission Distance color blending with interactive live 2D and 3D preview.
+- **HSV Auto-Match & Swap Optimizer:** Automatically chooses optimal filament stacks and swap layers for crisp color transitions.
+- **Watertight Zero-Prime-Tower `.3MF` Export:** Exports single-mesh `.3MF` files with embedded swap layers, `100%` infill settings, and live OrcaSlicer printer/process/filament preset sync.
+- **TD Calibration Strip:** Built-in calibration strip generator to benchmark your own filaments.
+- **UX 2.0 Quick Mode & Adaptive Theme:** Clean workflow with automatic Light/Dark theme adaptation and 7-language localization.
 
-## Installation
-1. Download `orca_filament_painting_studio_any.py` from Releases (or install directly from **Orca Cloud**).
-2. In **OrcaSlicer 2.5+**, open **Plugins -> Install Plugin** and select `orca_filament_painting_studio_any.py`.
-3. Open **Orca Filament Painting Studio** from the Plugins menu.
-
-## Local Self-Test
-```bash
-python3 -m py_compile orca_filament_painting_studio_any.py
-python3 orca_filament_painting_studio_any.py
-```
+## Repository
+- GitHub: https://github.com/hdonin/orca-filament-painting-studio
+- Author: **SevenLabs 3D** (`@sevenlabs3d`)
 
 ## License
-MIT License — see `LICENSE`.
+MIT License
