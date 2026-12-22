@@ -15,3 +15,5 @@ Turn any photo, illustration, or PNG cutout into a HueForge-style 3D filament pa
 
 ## License
 MIT License
+
+*Independent plugin by SevenLabs 3D — not affiliated with or endorsed by HueForge. HueForge is a trademark of its respective owner.*

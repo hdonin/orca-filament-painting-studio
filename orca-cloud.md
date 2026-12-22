@@ -9,3 +9,5 @@ Turn any photo, illustration, or sticker into a HueForge-style 3D filament paint
 - **Built-In TD Calibration Strip Generator:** Generate a quick Transmission Distance calibration strip directly inside the plugin to measure the exact TD of your own spools.
 - **Frames, Shapes & Magnet Recesses:** Choose framed rectangles, circles, or transparent PNG cutouts, with optional back magnet recesses.
 - **UX 2.0 Quick Mode & Adaptive Theme:** Artwork, presets, and your Filament TD Stack stay front and center while advanced geometry and tone controls tuck neatly into a collapsible section — with automatic Light/Dark theme support and 7 languages (EN, PT, ES, DE, FR, ZH, JA).
+
+*Independent plugin by SevenLabs 3D — not affiliated with or endorsed by HueForge. HueForge is a trademark of its respective owner.*
