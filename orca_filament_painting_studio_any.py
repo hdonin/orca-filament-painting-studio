@@ -1,15 +1,15 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["numpy"]
+# dependencies = ["numpy", "shapely", "contourpy"]
 # [tool.orcaslicer.plugin]
 # name = "Orca Filament Painting Studio"
-# description = "100% offline Beer-Lambert TD color-blending filament painting & relief studio for OrcaSlicer 2.5+: stack 2-8 filaments with per-roll Transmission Distance, live optical preview + 3D orbit viewport, 4 mapping modes + 1-click Auto-Optimize, 4 shapes + back magnet pocket, 1-click TD Calibration Strip, and watertight 0-open-edge 3MF/STL export."
+# description = "100% offline 3-in-1 3D Photo & Art Studio for OrcaSlicer 2.5+: Beer-Lambert TD Filament Painting (2-8 colors, AMS/Layer Swaps), Single-Color Line Portrait Wall Art (5 line styles, 5 frames, 3MF/STL/SVG), and Line Art Photo Stand (faceless/outline standing gift + slotted base with engraved/raised message + Draw/Erase cleanup)."
 # author = "sevenlabs3d"
-# version = "1.1.0"
+# version = "1.2.0"
 # ///
 # -*- coding: utf-8 -*-
 """
-Orca Filament Painting Studio v1.1.0
+Orca Filament Painting Studio v1.2.0
 100% Offline TD-Based Color-Blending Relief & Filament Painting Studio for OrcaSlicer 2.5+
 Author: SevenLabs 3D (@sevenlabs3d)
 License: MIT
@@ -40,7 +40,7 @@ except Exception:
 
 PLUGIN_ID = "orca_filament_painting_studio"
 PLUGIN_NAME = "Orca Filament Painting Studio"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.2.0"
 PLUGIN_AUTHOR = "SevenLabs 3D (@sevenlabs3d)"
 
 # ---------------------------------------------------------------------------
@@ -433,6 +433,667 @@ def generate_demo_artwork(name: str, size: int = 240) -> np.ndarray:
 # ---------------------------------------------------------------------------
 # Core Filament Painting Engine (100% Pure-NumPy — Zero Pillow, Zero 'open')
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# v1.2.0 Engines: Single-Color Line Portrait & Line Art Photo Stand (100% Offline)
+# ---------------------------------------------------------------------------
+from shapely.geometry import LineString as _ShpLineString, Point as _ShpPoint, Polygon as _ShpPolygon, box as _shp_box
+from shapely.ops import nearest_points as _shp_nearest_points, unary_union as _shp_unary_union
+from shapely.affinity import translate as _shp_translate
+from shapely import constrained_delaunay_triangles as _shp_cdt
+try:
+    import numpy.ma  # noqa: F401 (preload for contourpy 0 runtime open hooks)
+    import contourpy as _contourpy  # preload for 0 runtime open hooks
+except Exception:
+    _contourpy = None
+
+_STROKE_GLYPHS: Dict[str, List[List[Tuple[float, float]]]] = {
+    "A": [[(0.05, 0.0), (0.5, 1.0), (0.95, 0.0)], [(0.22, 0.36), (0.78, 0.36)]],
+    "B": [[(0.1, 0.0), (0.1, 1.0), (0.68, 1.0), (0.86, 0.88), (0.86, 0.62), (0.65, 0.52), (0.1, 0.52)],
+          [(0.65, 0.52), (0.9, 0.40), (0.9, 0.14), (0.7, 0.0), (0.1, 0.0)]],
+    "C": [[(0.9, 0.82), (0.72, 1.0), (0.32, 1.0), (0.1, 0.78), (0.1, 0.22), (0.32, 0.0), (0.72, 0.0), (0.9, 0.18)]],
+    "D": [[(0.1, 0.0), (0.1, 1.0), (0.62, 1.0), (0.9, 0.75), (0.9, 0.25), (0.62, 0.0), (0.1, 0.0)]],
+    "E": [[(0.88, 1.0), (0.12, 1.0), (0.12, 0.0), (0.88, 0.0)], [(0.12, 0.52), (0.72, 0.52)]],
+    "F": [[(0.88, 1.0), (0.12, 1.0), (0.12, 0.0)], [(0.12, 0.52), (0.72, 0.52)]],
+    "G": [[(0.9, 0.82), (0.72, 1.0), (0.32, 1.0), (0.1, 0.78), (0.1, 0.22), (0.32, 0.0), (0.75, 0.0), (0.9, 0.18), (0.9, 0.48), (0.55, 0.48)]],
+    "H": [[(0.12, 0.0), (0.12, 1.0)], [(0.88, 0.0), (0.88, 1.0)], [(0.12, 0.52), (0.88, 0.52)]],
+    "I": [[(0.25, 1.0), (0.75, 1.0)], [(0.5, 1.0), (0.5, 0.0)], [(0.25, 0.0), (0.75, 0.0)]],
+    "J": [[(0.25, 1.0), (0.82, 1.0)], [(0.68, 1.0), (0.68, 0.22), (0.5, 0.0), (0.26, 0.0), (0.12, 0.18)]],
+    "K": [[(0.12, 0.0), (0.12, 1.0)], [(0.88, 1.0), (0.14, 0.48), (0.88, 0.0)]],
+    "L": [[(0.14, 1.0), (0.14, 0.0), (0.88, 0.0)]],
+    "M": [[(0.06, 0.0), (0.06, 1.0), (0.5, 0.38), (0.94, 1.0), (0.94, 0.0)]],
+    "N": [[(0.12, 0.0), (0.12, 1.0), (0.88, 0.0), (0.88, 1.0)]],
+    "O": [[(0.32, 1.0), (0.68, 1.0), (0.9, 0.78), (0.9, 0.22), (0.68, 0.0), (0.32, 0.0), (0.1, 0.22), (0.1, 0.78), (0.32, 1.0)]],
+    "P": [[(0.12, 0.0), (0.12, 1.0), (0.7, 1.0), (0.88, 0.84), (0.88, 0.62), (0.7, 0.48), (0.12, 0.48)]],
+    "Q": [[(0.32, 1.0), (0.68, 1.0), (0.9, 0.78), (0.9, 0.22), (0.68, 0.0), (0.32, 0.0), (0.1, 0.22), (0.1, 0.78), (0.32, 1.0)], [(0.6, 0.24), (0.94, -0.04)]],
+    "R": [[(0.12, 0.0), (0.12, 1.0), (0.7, 1.0), (0.88, 0.84), (0.88, 0.62), (0.7, 0.48), (0.12, 0.48)], [(0.55, 0.48), (0.88, 0.0)]],
+    "S": [[(0.86, 0.84), (0.68, 1.0), (0.3, 1.0), (0.12, 0.84), (0.12, 0.66), (0.32, 0.54), (0.68, 0.46), (0.88, 0.34), (0.88, 0.16), (0.68, 0.0), (0.3, 0.0), (0.12, 0.16)]],
+    "T": [[(0.08, 1.0), (0.92, 1.0)], [(0.5, 1.0), (0.5, 0.0)]],
+    "U": [[(0.12, 1.0), (0.12, 0.24), (0.32, 0.0), (0.68, 0.0), (0.88, 0.24), (0.88, 1.0)]],
+    "V": [[(0.08, 1.0), (0.5, 0.0), (0.92, 1.0)]],
+    "W": [[(0.04, 1.0), (0.26, 0.0), (0.5, 0.62), (0.74, 0.0), (0.96, 1.0)]],
+    "X": [[(0.1, 1.0), (0.9, 0.0)], [(0.9, 1.0), (0.1, 0.0)]],
+    "Y": [[(0.08, 1.0), (0.5, 0.48), (0.92, 1.0)], [(0.5, 0.48), (0.5, 0.0)]],
+    "Z": [[(0.1, 1.0), (0.9, 1.0), (0.1, 0.0), (0.9, 0.0)]],
+    "0": [[(0.32, 1.0), (0.68, 1.0), (0.88, 0.78), (0.88, 0.22), (0.68, 0.0), (0.32, 0.0), (0.12, 0.22), (0.12, 0.78), (0.32, 1.0)], [(0.2, 0.2), (0.8, 0.8)]],
+    "1": [[(0.28, 0.78), (0.52, 1.0), (0.52, 0.0)], [(0.24, 0.0), (0.8, 0.0)]],
+    "2": [[(0.14, 0.78), (0.32, 1.0), (0.7, 1.0), (0.88, 0.82), (0.88, 0.62), (0.12, 0.0), (0.88, 0.0)]],
+    "3": [[(0.14, 0.84), (0.32, 1.0), (0.7, 1.0), (0.88, 0.82), (0.88, 0.64), (0.68, 0.52), (0.42, 0.52)], [(0.68, 0.52), (0.88, 0.38), (0.88, 0.16), (0.7, 0.0), (0.32, 0.0), (0.14, 0.16)]],
+    "4": [[(0.72, 0.0), (0.72, 1.0), (0.1, 0.34), (0.92, 0.34)]],
+    "5": [[(0.84, 1.0), (0.18, 1.0), (0.14, 0.54), (0.66, 0.54), (0.88, 0.38), (0.88, 0.16), (0.68, 0.0), (0.28, 0.0), (0.12, 0.14)]],
+    "6": [[(0.84, 0.86), (0.66, 1.0), (0.34, 1.0), (0.14, 0.76), (0.14, 0.2), (0.34, 0.0), (0.68, 0.0), (0.88, 0.18), (0.88, 0.42), (0.68, 0.56), (0.32, 0.56), (0.14, 0.42)]],
+    "7": [[(0.12, 1.0), (0.88, 1.0), (0.38, 0.0)]],
+    "8": [[(0.32, 0.52), (0.14, 0.68), (0.14, 0.84), (0.32, 1.0), (0.68, 1.0), (0.86, 0.84), (0.86, 0.68), (0.68, 0.52), (0.32, 0.52), (0.12, 0.36), (0.12, 0.16), (0.32, 0.0), (0.68, 0.0), (0.88, 0.16), (0.88, 0.36), (0.68, 0.52)]],
+    "9": [[(0.16, 0.14), (0.34, 0.0), (0.66, 0.0), (0.86, 0.24), (0.86, 0.8), (0.66, 1.0), (0.32, 1.0), (0.12, 0.82), (0.12, 0.58), (0.32, 0.44), (0.68, 0.44), (0.86, 0.58)]],
+    "!": [[(0.5, 1.0), (0.5, 0.28)], [(0.5, 0.08), (0.5, 0.0)]],
+    ".": [[(0.5, 0.08), (0.5, 0.0)]],
+    ",": [[(0.52, 0.12), (0.42, -0.08)]],
+    "-": [[(0.2, 0.5), (0.8, 0.5)]],
+    "=": [[(0.18, 0.64), (0.82, 0.64)], [(0.18, 0.36), (0.82, 0.36)]],
+    "&": [[(0.86, 0.0), (0.24, 0.62), (0.24, 0.86), (0.42, 1.0), (0.62, 1.0), (0.74, 0.86), (0.74, 0.72), (0.14, 0.32), (0.14, 0.12), (0.32, 0.0), (0.62, 0.0), (0.88, 0.32)]],
+    "'": [[(0.5, 1.0), (0.46, 0.74)]],
+    "/": [[(0.18, 0.0), (0.82, 1.0)]],
+    ":": [[(0.5, 0.72), (0.5, 0.64)], [(0.5, 0.14), (0.5, 0.06)]],
+    "♥": [[(0.5, 0.08), (0.12, 0.48), (0.12, 0.78), (0.32, 0.94), (0.5, 0.74), (0.68, 0.94), (0.88, 0.78), (0.88, 0.48), (0.5, 0.08)]],
+}
+_ACCENT_MAP = str.maketrans("ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑ", "AAAAAEEEEIIIIOOOOOUUUUCN")
+
+
+def _iter_shp_polys(geom: Any) -> List[_ShpPolygon]:
+    if geom is None or geom.is_empty:
+        return []
+    gt = geom.geom_type
+    if gt == "Polygon":
+        return [geom]
+    if gt in ("MultiPolygon", "GeometryCollection"):
+        out: List[_ShpPolygon] = []
+        for g in geom.geoms:
+            out.extend(_iter_shp_polys(g))
+        return out
+    return []
+
+
+def _text_to_shp_poly(text: str, max_w: float, max_h: float, style: str = "sans", cx: float = 0.0, cy: float = 0.0) -> Optional[Any]:
+    clean = (text or "").strip().upper().translate(_ACCENT_MAP)
+    if not clean:
+        return None
+    n = len(clean)
+    char_adv = 1.25
+    total_u = max(1.0, n * char_adv - 0.25)
+    h = max(3.2, min(max_h, max_w / (total_u * 0.78)))
+    w_unit = h * 0.74
+    total_w = total_u * w_unit
+    if total_w > max_w:
+        sc = max_w / total_w
+        h *= sc
+        w_unit *= sc
+        total_w = max_w
+    shear = 0.22 if style == "script" else 0.0
+    stroke_r = max(0.32, h * (0.095 if style == "bold" else (0.065 if style == "script" else 0.075)))
+    x0 = cx - total_w * 0.5
+    y0 = cy - h * 0.5
+    parts: List[Any] = []
+    for i, ch in enumerate(clean):
+        if ch == " ":
+            continue
+        glyph = _STROKE_GLYPHS.get(ch)
+        if not glyph:
+            continue
+        gx = x0 + i * char_adv * w_unit
+        for seg in glyph:
+            pts = [(gx + (px + py * shear) * w_unit, y0 + py * h) for px, py in seg]
+            if len(pts) == 1:
+                parts.append(_ShpPoint(pts[0]).buffer(stroke_r, quad_segs=5))
+            else:
+                parts.append(_ShpLineString(pts).buffer(stroke_r, cap_style="round", join_style="round", quad_segs=5))
+    if not parts:
+        return None
+    u = _shp_unary_union(parts).buffer(0)
+    return None if u.is_empty else u
+
+
+def _extrude_shp_watertight(geom: Any, z0: float, z1: float, simplify_tol: float = 0.0) -> Tuple[np.ndarray, np.ndarray]:
+    if geom is None or geom.is_empty or z1 <= z0:
+        return np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.int32)
+    if simplify_tol > 0.0:
+        geom = geom.simplify(simplify_tol, preserve_topology=True)
+    geom = geom.buffer(0)
+    polys = _iter_shp_polys(geom)
+    if not polys:
+        return np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.int32)
+
+    vert_map: Dict[Tuple[int, int, int], int] = {}
+    verts: List[Tuple[float, float, float]] = []
+    faces: List[Tuple[int, int, int]] = []
+
+    def get_v(x: float, y: float, z: float) -> int:
+        k = (int(round(x * 10000.0)), int(round(y * 10000.0)), int(round(z * 10000.0)))
+        idx = vert_map.get(k)
+        if idx is None:
+            idx = len(verts)
+            vert_map[k] = idx
+            verts.append((k[0] * 1e-4, k[1] * 1e-4, k[2] * 1e-4))
+        return idx
+
+    def clean_ring(coords: Any) -> List[Tuple[float, float]]:
+        pts: List[Tuple[float, float]] = []
+        for c in coords:
+            k = (round(float(c[0]), 4), round(float(c[1]), 4))
+            if not pts or pts[-1] != k:
+                pts.append(k)
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts.pop()
+        return pts
+
+    def sarea(pts: List[Tuple[float, float]]) -> float:
+        a = 0.0
+        n = len(pts)
+        for i in range(n):
+            x1, y1 = pts[i]
+            x2, y2 = pts[(i + 1) % n]
+            a += x1 * y2 - x2 * y1
+        return 0.5 * a
+
+    for poly in polys:
+        if poly.area < 1e-4:
+            continue
+        ext_pts = clean_ring(poly.exterior.coords)
+        if len(ext_pts) < 3:
+            continue
+        if sarea(ext_pts) < 0:
+            ext_pts.reverse()
+        holes_c: List[List[Tuple[float, float]]] = []
+        for hole in poly.interiors:
+            hp = clean_ring(hole.coords)
+            if len(hp) >= 3:
+                if sarea(hp) > 0:
+                    hp.reverse()
+                holes_c.append(hp)
+        snapped = _ShpPolygon(ext_pts, holes_c).buffer(0)
+        for sp in _iter_shp_polys(snapped):
+            if sp.area < 1e-4:
+                continue
+            try:
+                tri_coll = _shp_cdt(sp)
+            except Exception:
+                continue
+            for tri in _iter_shp_polys(tri_coll):
+                tc = clean_ring(tri.exterior.coords)
+                if len(tc) != 3:
+                    continue
+                (x0, y0), (x1, y1), (x2, y2) = tc
+                area2 = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)
+                if abs(area2) < 1e-8:
+                    continue
+                if area2 < 0:
+                    tc = [tc[0], tc[2], tc[1]]
+                t0, t1, t2 = get_v(tc[0][0], tc[0][1], z1), get_v(tc[1][0], tc[1][1], z1), get_v(tc[2][0], tc[2][1], z1)
+                if t0 != t1 and t1 != t2 and t2 != t0:
+                    faces.append((t0, t1, t2))
+                b0, b1, b2 = get_v(tc[0][0], tc[0][1], z0), get_v(tc[1][0], tc[1][1], z0), get_v(tc[2][0], tc[2][1], z0)
+                if b0 != b1 and b1 != b2 and b2 != b0:
+                    faces.append((b0, b2, b1))
+            rings = [clean_ring(sp.exterior.coords)] + [clean_ring(h.coords) for h in sp.interiors]
+            for r_idx, ring in enumerate(rings):
+                if len(ring) < 3:
+                    continue
+                sa = sarea(ring)
+                if r_idx == 0 and sa < 0:
+                    ring.reverse()
+                elif r_idx > 0 and sa > 0:
+                    ring.reverse()
+                nr = len(ring)
+                for i in range(nr):
+                    pa, pb = ring[i], ring[(i + 1) % nr]
+                    va0, vb0 = get_v(pa[0], pa[1], z0), get_v(pb[0], pb[1], z0)
+                    vb1, va1 = get_v(pb[0], pb[1], z1), get_v(pa[0], pa[1], z1)
+                    if va0 != vb0:
+                        faces.append((va0, vb0, vb1))
+                        faces.append((va0, vb1, va1))
+    if not verts or not faces:
+        return np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.int32)
+    return np.asarray(verts, dtype=np.float32), np.asarray(faces, dtype=np.int32)
+
+
+def _merge_vf_parts(parts: List[Tuple[np.ndarray, np.ndarray]]) -> Tuple[np.ndarray, np.ndarray]:
+    vl: List[np.ndarray] = []
+    fl: List[np.ndarray] = []
+    off = 0
+    for v, f in parts:
+        if len(v) == 0 or len(f) == 0:
+            continue
+        vl.append(v)
+        fl.append(f + off)
+        off += len(v)
+    if not vl:
+        return np.zeros((0, 3), dtype=np.float32), np.zeros((0, 3), dtype=np.int32)
+    return np.vstack(vl).astype(np.float32), np.vstack(fl).astype(np.int32)
+
+
+def _shp_to_svg_str(geom: Any, w_mm: float, h_mm: float, fill: str = "#111111") -> str:
+    minx, miny, maxx, maxy = (-w_mm * 0.5, -h_mm * 0.5, w_mm * 0.5, h_mm * 0.5)
+    if geom is not None and not geom.is_empty:
+        bx0, by0, bx1, by1 = geom.bounds
+        minx, miny, maxx, maxy = min(minx, bx0), min(miny, by0), max(maxx, bx1), max(maxy, by1)
+    w = max(1.0, maxx - minx)
+    h = max(1.0, maxy - miny)
+    paths: List[str] = []
+    for poly in _iter_shp_polys(geom):
+        dp: List[str] = []
+        for ring in [poly.exterior] + list(poly.interiors):
+            coords = list(ring.coords)
+            if len(coords) < 3:
+                continue
+            pts_s = " ".join(f"{x - minx:.2f},{maxy - y:.2f}" for x, y in coords[:-1])
+            dp.append(f"M {pts_s} Z")
+        if dp:
+            paths.append(f'<path d="{" ".join(dp)}" fill="{fill}" fill-rule="evenodd"/>')
+    return (
+        f'<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w:.2f}mm" height="{h:.2f}mm" '
+        f'viewBox="0 0 {w:.2f} {h:.2f}">\n  ' + "\n  ".join(paths) + "\n</svg>\n"
+    )
+
+
+def _rasterize_polys_rgba(
+    poly_layers: List[Tuple[Any, Tuple[int, int, int]]],
+    bounds: Tuple[float, float, float, float],
+    out_w: int = 340,
+    bg_rgb: Tuple[int, int, int] = (244, 244, 246),
+    bg_img_rgb: Optional[np.ndarray] = None,
+) -> np.ndarray:
+    """Fast pure-NumPy scanline rasterizer for 2D Shapely preview images (zero PIL)."""
+    minx, miny, maxx, maxy = bounds
+    bw = max(1e-3, maxx - minx)
+    bh = max(1e-3, maxy - miny)
+    out_h = max(60, int(round(out_w * bh / bw)))
+    if bg_img_rgb is not None:
+        rgba_in = np.dstack([bg_img_rgb, np.full(bg_img_rgb.shape[:2], 255, dtype=np.uint8)])
+        resized = _np_resize_rgba(rgba_in, out_w, out_h)
+        # Blend slightly toward white so black outlines pop cleanly
+        img = (resized[:, :, :3].astype(np.float32) * 0.55 + 255.0 * 0.45).astype(np.uint8)
+    else:
+        img = np.empty((out_h, out_w, 3), dtype=np.uint8)
+        img[:, :, 0] = bg_rgb[0]
+        img[:, :, 1] = bg_rgb[1]
+        img[:, :, 2] = bg_rgb[2]
+
+    sx = (out_w - 1) / bw
+    sy = (out_h - 1) / bh
+
+    def fill_ring_xor(mask: np.ndarray, coords: Any) -> None:
+        pts = np.asarray(coords, dtype=np.float32)
+        if len(pts) < 3:
+            return
+        px = (pts[:, 0] - minx) * sx
+        py = (maxy - pts[:, 1]) * sy
+        y0_all = py[:-1]
+        y1_all = py[1:]
+        x0_all = px[:-1]
+        x1_all = px[1:]
+        ymin = max(0, int(math.floor(float(py.min()))))
+        ymax = min(out_h - 1, int(math.ceil(float(py.max()))))
+        for r in range(ymin, ymax + 1):
+            yf = r + 0.5
+            cond = ((y0_all <= yf) & (y1_all > yf)) | ((y1_all <= yf) & (y0_all > yf))
+            if not np.any(cond):
+                continue
+            xa = x0_all[cond]
+            xb = x1_all[cond]
+            ya = y0_all[cond]
+            yb = y1_all[cond]
+            xs = xa + (yf - ya) * (xb - xa) / (yb - ya)
+            xs.sort()
+            for k in range(0, len(xs) - 1, 2):
+                c0 = max(0, int(math.ceil(xs[k])))
+                c1 = min(out_w, int(math.ceil(xs[k + 1])))
+                if c1 > c0:
+                    mask[r, c0:c1] ^= True
+
+    for geom, col in poly_layers:
+        if geom is None or geom.is_empty:
+            continue
+        mask = np.zeros((out_h, out_w), dtype=bool)
+        for p in _iter_shp_polys(geom):
+            fill_ring_xor(mask, p.exterior.coords)
+            for hole in p.interiors:
+                fill_ring_xor(mask, hole.coords)
+        img[mask] = col
+
+    alpha = np.full((out_h, out_w, 1), 255, dtype=np.uint8)
+    return np.concatenate([img, alpha], axis=2)
+
+
+def _sample_framed_rgb_gray(
+    rgb: np.ndarray,
+    aspect_w_over_h: float,
+    out_w: int,
+    out_h: int,
+    zoom: float = 1.0,
+    pan_x: float = 0.0,
+    pan_y: float = 0.0,
+    auto_contrast: bool = True,
+    brightness: float = 0.0,
+    contrast: float = 1.1,
+    midtones: float = 0.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    src_h, src_w = rgb.shape[:2]
+    src_aspect = src_w / max(1.0, float(src_h))
+    zoom = max(0.5, min(4.0, float(zoom)))
+    if src_aspect > aspect_w_over_h:
+        win_h = 1.0 / zoom
+        win_w = (aspect_w_over_h / src_aspect) / zoom
+    else:
+        win_w = 1.0 / zoom
+        win_h = (src_aspect / aspect_w_over_h) / zoom
+    cx = 0.5 - float(pan_x) * 0.5
+    cy = 0.5 - float(pan_y) * 0.5
+    u = np.linspace(cx - win_w * 0.5, cx + win_w * 0.5, out_w, dtype=np.float32)
+    v = np.linspace(cy - win_h * 0.5, cy + win_h * 0.5, out_h, dtype=np.float32)
+    ix = np.clip(np.round(u * (src_w - 1)).astype(np.int32), 0, src_w - 1)
+    iy = np.clip(np.round(v * (src_h - 1)).astype(np.int32), 0, src_h - 1)
+    sub_u8 = rgb[np.ix_(iy, ix)]
+    sub = sub_u8.astype(np.float32) / 255.0
+    lum = 0.299 * sub[:, :, 0] + 0.587 * sub[:, :, 1] + 0.114 * sub[:, :, 2]
+    if auto_contrast:
+        p2, p98 = np.percentile(lum, [2.0, 98.0])
+        if p98 - p2 > 0.04:
+            lum = np.clip((lum - p2) / (p98 - p2), 0.0, 1.0)
+    if abs(midtones) > 1e-3:
+        lum = np.power(np.clip(lum, 0.0, 1.0), float(np.power(2.0, -float(midtones))))
+    lum = (lum - 0.5) * float(contrast) + 0.5 + float(brightness) * 0.5
+    return sub_u8, np.clip(lum, 0.0, 1.0)
+
+
+def _lp_build_frame(shape: str, w_mm: float, h_mm: float, frame_w: float, hanging_loop: bool) -> Tuple[Any, Any]:
+    hw, hh = w_mm * 0.5, h_mm * 0.5
+    if shape == "rounded":
+        r = min(w_mm, h_mm) * 0.10
+        outer = _shp_box(-hw + r, -hh + r, hw - r, hh - r).buffer(r, quad_segs=10)
+    elif shape == "circle":
+        th = np.linspace(0, 2 * math.pi, 96, endpoint=False)
+        outer = _ShpPolygon([(hw * math.cos(t), hh * math.sin(t)) for t in th])
+    elif shape == "arch":
+        r = hw
+        rect_top = max(-hh + 2.0, hh - r)
+        pts = [(-hw, -hh), (hw, -hh)] + [(r * math.cos(t), rect_top + r * math.sin(t)) for t in np.linspace(0.0, math.pi, 48)]
+        outer = _ShpPolygon(pts).buffer(0)
+    elif shape == "heart":
+        t = np.linspace(0, 2 * math.pi, 128, endpoint=False)
+        hx = 16.0 * (np.sin(t) ** 3)
+        hy = 13.0 * np.cos(t) - 5.0 * np.cos(2 * t) - 2.0 * np.cos(3 * t) - np.cos(4 * t)
+        hx = (hx - 0.5 * (hx.min() + hx.max())) / max(1e-6, hx.max() - hx.min()) * w_mm
+        hy = (hy - 0.5 * (hy.min() + hy.max())) / max(1e-6, hy.max() - hy.min()) * h_mm
+        outer = _ShpPolygon(np.column_stack([hx, hy])).buffer(0)
+    else:
+        outer = _shp_box(-hw, -hh, hw, hh)
+    inner = outer.buffer(-max(1.5, frame_w), join_style="mitre" if shape == "rect" else "round", quad_segs=8)
+    if inner.is_empty:
+        inner = outer.buffer(-1.0)
+    if hanging_loop:
+        bx0, by0, bx1, by1 = outer.bounds
+        # Find exact top boundary Y of outer at x=0 (handles heart center dip cleanly!)
+        vline = _ShpLineString([(0.0, by0 - 5.0), (0.0, by1 + 5.0)])
+        inter = outer.intersection(vline)
+        top_at_0 = inter.bounds[3] if not inter.is_empty else by1
+        ly = top_at_0 - min(frame_w * 0.45, 2.2)
+        tab = _ShpPoint(0.0, ly + 4.5).buffer(5.6, quad_segs=12)
+        neck = _shp_box(-3.8, ly - 1.5, 3.8, ly + 4.5)
+        hole = _ShpPoint(0.0, ly + 4.5).buffer(2.5, quad_segs=12)
+        outer = _shp_unary_union([outer, _shp_unary_union([tab, neck]).difference(hole)]).buffer(0)
+    return outer, inner
+
+
+def _lp_ribbon(pts_xy: np.ndarray, widths: np.ndarray) -> Optional[_ShpPolygon]:
+    if len(pts_xy) < 2:
+        return None
+    d = np.zeros_like(pts_xy)
+    d[1:-1] = pts_xy[2:] - pts_xy[:-2]
+    d[0] = pts_xy[1] - pts_xy[0]
+    d[-1] = pts_xy[-1] - pts_xy[-2]
+    norms = np.hypot(d[:, 0], d[:, 1])
+    norms = np.where(norms < 1e-6, 1.0, norms)
+    nx = -d[:, 1] / norms
+    ny = d[:, 0] / norms
+    hw = widths * 0.5
+    left = np.column_stack([pts_xy[:, 0] + nx * hw, pts_xy[:, 1] + ny * hw])
+    right = np.column_stack([pts_xy[:, 0] - nx * hw, pts_xy[:, 1] - ny * hw])[::-1]
+    poly = _ShpPolygon(np.vstack([left, right]))
+    if not poly.is_valid:
+        poly = poly.buffer(0)
+    return None if poly.is_empty else poly
+
+
+def _sobel_mag_2d(gray: np.ndarray) -> np.ndarray:
+    g = np.pad(gray, 1, mode="edge")
+    gx = (g[:-2, 2:] + 2.0 * g[1:-1, 2:] + g[2:, 2:]) - (g[:-2, :-2] + 2.0 * g[1:-1, :-2] + g[2:, :-2])
+    gy = (g[2:, :-2] + 2.0 * g[2:, 1:-1] + g[2:, 2:]) - (g[:-2, :-2] + 2.0 * g[:-2, 1:-1] + g[:-2, 2:])
+    return np.hypot(gx, gy)
+
+
+def _chaikin_smooth_xy(pts: np.ndarray, passes: int = 2, closed: bool = False) -> np.ndarray:
+    arr = np.asarray(pts, dtype=np.float32)
+    for _ in range(passes):
+        if len(arr) < 3:
+            break
+        if closed:
+            p0 = arr
+            p1 = np.roll(arr, -1, axis=0)
+            q = 0.75 * p0 + 0.25 * p1
+            r = 0.25 * p0 + 0.75 * p1
+            out = np.empty((len(arr) * 2, 2), dtype=np.float32)
+            out[0::2] = q
+            out[1::2] = r
+            arr = out
+        else:
+            p0 = arr[:-1]
+            p1 = arr[1:]
+            q = 0.75 * p0 + 0.25 * p1
+            r = 0.25 * p0 + 0.75 * p1
+            out = np.empty((len(arr) * 2, 2), dtype=np.float32)
+            out[0] = arr[0]
+            out[1:-1:2] = q
+            out[2:-1:2] = r
+            out[-1] = arr[-1]
+            arr = out
+    return arr
+
+
+def _morph_dilate(mask: np.ndarray, passes: int = 1) -> np.ndarray:
+    m = mask.astype(bool)
+    for _ in range(passes):
+        p = np.pad(m, 1, mode="edge")
+        m = (
+            p[:-2, :-2] | p[:-2, 1:-1] | p[:-2, 2:]
+            | p[1:-1, :-2] | p[1:-1, 1:-1] | p[1:-1, 2:]
+            | p[2:, :-2] | p[2:, 1:-1] | p[2:, 2:]
+        )
+    return m
+
+
+def _morph_erode(mask: np.ndarray, passes: int = 1) -> np.ndarray:
+    m = mask.astype(bool)
+    for _ in range(passes):
+        p = np.pad(m, 1, mode="edge")
+        m = (
+            p[:-2, :-2] & p[:-2, 1:-1] & p[:-2, 2:]
+            & p[1:-1, :-2] & p[1:-1, 1:-1] & p[1:-1, 2:]
+            & p[2:, :-2] & p[2:, 1:-1] & p[2:, 2:]
+        )
+    return m
+
+
+def _border_flood_bg(bg_cand: np.ndarray, max_iters: int = 110) -> np.ndarray:
+    """Fast vectorized flood-fill of background pixels connected to top/left/right image borders."""
+    h, w = bg_cand.shape
+    filled = np.zeros((h, w), dtype=bool)
+    filled[0, :] = bg_cand[0, :]
+    filled[:, 0] = bg_cand[:, 0]
+    filled[:, -1] = bg_cand[:, -1]
+    for _ in range(max_iters):
+        p = np.pad(filled, 1, mode="constant", constant_values=False)
+        grown = (filled | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]) & bg_cand
+        if np.array_equal(grown, filled):
+            break
+        filled = grown
+    return filled
+
+
+def _scalar_to_shp_lines(field: np.ndarray, level: float, width_mm: float, height_mm: float, min_len_mm: float = 3.0, smooth_passes: int = 2, simplify_tol: float = 0.45) -> List[_ShpLineString]:
+    h, w = field.shape
+    lines: List[_ShpLineString] = []
+    try:
+        assert _contourpy is not None
+        cg = _contourpy.contour_generator(z=field.astype(np.float32))
+        for seg in cg.lines(level):
+            if len(seg) < 3:
+                continue
+            xs = (seg[:, 0] / max(1.0, w - 1) - 0.5) * width_mm
+            ys = (1.0 - seg[:, 1] / max(1.0, h - 1)) * height_mm
+            pts = np.column_stack([xs, ys])
+            is_closed = bool(np.hypot(pts[0, 0] - pts[-1, 0], pts[0, 1] - pts[-1, 1]) < 1.5)
+            if smooth_passes > 0:
+                pts = _chaikin_smooth_xy(pts[:-1] if is_closed else pts, passes=smooth_passes, closed=is_closed)
+                if is_closed and len(pts) >= 3:
+                    pts = np.vstack([pts, pts[0:1]])
+            ls = _ShpLineString(pts)
+            if ls.length >= min_len_mm:
+                lines.append(ls.simplify(simplify_tol, preserve_topology=False))
+    except Exception:
+        return _mask_to_shp_lines(field >= level, width_mm, height_mm)
+    return lines
+
+
+def _render_td_calibration_2d(steps: int, step_layers: int, layer_h: float, max_z: float) -> np.ndarray:
+    """Renders a crisp 2D TD Calibration Card diagram (pure NumPy + vector text) for the left viewport."""
+    w, h = 560, 340
+    img = np.zeros((h, w, 4), dtype=np.uint8)
+    img[:, :, :3] = (15, 23, 42)
+    img[:, :, 3] = 255
+
+    cx0, cy0, cx1, cy1 = 26, 62, w - 26, 236
+    img[cy0:cy1, cx0:cx1, :3] = (51, 65, 85)
+    img[cy0 + 3 : cy1 - 3, cx0 + 3 : cx1 - 3, :3] = (30, 41, 59)
+
+    sx0, sy0, sx1, sy1 = cx0 + 16, cy0 + 18, cx1 - 16, cy1 - 18
+    step_w = (sx1 - sx0) / float(steps)
+    for s in range(steps):
+        x0 = int(round(sx0 + s * step_w)) + 2
+        x1 = int(round(sx0 + (s + 1) * step_w)) - 2
+        z_mm = (s + 1) * step_layers * layer_h
+        alpha = 1.0 - math.exp(-z_mm / 0.85)
+        r = int(round(18 + alpha * (240 - 18)))
+        g = int(round(28 + alpha * (248 - 28)))
+        b = int(round(44 + alpha * (255 - 44)))
+        img[sy0:sy1, x0:x1, :3] = (r, g, b)
+        bar_h_px = max(4, int(round(((s + 1) / float(steps)) * 26)))
+        img[sy1 - bar_h_px : sy1, x0:x1, :3] = (56, 189, 248)
+
+    txt_polys = []
+    t_title = _text_to_shp_poly(f"TD CALIBRATION CARD  {steps} STEPS  {layer_h:.2f}MM LAYER", max_w=w - 56, max_h=16, style="bold", cx=w * 0.5, cy=h - 32)
+    if t_title is not None:
+        txt_polys.append((t_title, (226, 232, 240)))
+    for s in range(steps):
+        z_mm = (s + 1) * step_layers * layer_h
+        mx = sx0 + (s + 0.5) * step_w
+        if steps <= 10 or s % 2 == 0 or s == steps - 1:
+            tl = _text_to_shp_poly(f"{z_mm:.2f}", max_w=max(24.0, step_w - 4.0), max_h=11, style="sans", cx=mx, cy=h - (cy1 + 22))
+            if tl is not None:
+                txt_polys.append((tl, (148, 163, 184)))
+    t_foot1 = _text_to_shp_poly("PRINT 100 PCT INFILL WITH 1 FILAMENT ROLL", max_w=w - 60, max_h=12, style="sans", cx=w * 0.5, cy=48)
+    t_foot2 = _text_to_shp_poly("FIRST FULLY OPAQUE STEP = REAL TD IN MM", max_w=w - 60, max_h=12, style="bold", cx=w * 0.5, cy=24)
+    if t_foot1 is not None:
+        txt_polys.append((t_foot1, (148, 163, 184)))
+    if t_foot2 is not None:
+        txt_polys.append((t_foot2, (56, 189, 248)))
+
+    if txt_polys:
+        return _rasterize_polys_rgba(txt_polys, (0.0, 0.0, float(w), float(h)), out_w=w, bg_img_rgb=img[:, :, :3])
+    return img
+
+
+def _mask_to_shp_lines(mask: np.ndarray, width_mm: float, height_mm: float) -> List[_ShpLineString]:
+    h, w = mask.shape
+    lines: List[_ShpLineString] = []
+    try:
+        assert _contourpy is not None
+        cg = _contourpy.contour_generator(z=mask.astype(np.float32))
+        for seg in cg.lines(0.5):
+            if len(seg) < 2:
+                continue
+            xs = (seg[:, 0] / max(1.0, w - 1) - 0.5) * width_mm
+            ys = (1.0 - seg[:, 1] / max(1.0, h - 1)) * height_mm
+            ls = _ShpLineString(np.column_stack([xs, ys]))
+            if ls.length >= 1.5:
+                lines.append(ls.simplify(0.22, preserve_topology=False))
+    except Exception:
+        ys, xs = np.where(mask)
+        if len(xs) > 0:
+            sx = width_mm / max(1.0, w - 1)
+            sy = height_mm / max(1.0, h - 1)
+            for y_i, x_i in zip(ys[::2], xs[::2]):
+                px = (x_i / max(1.0, w - 1) - 0.5) * width_mm
+                py = (1.0 - y_i / max(1.0, h - 1)) * height_mm
+                lines.append(_ShpLineString([(px, py), (px + sx, py + sy)]))
+    return lines
+
+
+def _build_colored_preview_3d(
+    part_meshes: List[Tuple[np.ndarray, np.ndarray, str]],
+    w_mm: float,
+    h_mm: float,
+    max_tris: int = 8000,
+    prefer_front_axis: int = 2,
+) -> Dict[str, Any]:
+    """Build crisp, gap-free 3D preview triangles by selecting visible front/top cap faces first."""
+    tris_out: List[List[float]] = []
+    cols_out: List[str] = []
+    # Pre-filter each part to keep visible cap faces (no back-face clutter) so lines & frames stay 100% solid
+    filtered: List[Tuple[np.ndarray, np.ndarray, np.ndarray, str]] = []
+    for verts, faces, hx in part_meshes:
+        if len(faces) == 0:
+            continue
+        p0 = verts[faces[:, 0]]
+        p1 = verts[faces[:, 1]]
+        p2 = verts[faces[:, 2]]
+        n = np.cross(p1 - p0, p2 - p0)
+        nl = np.linalg.norm(n, axis=1) + 1e-8
+        nn = n / nl[:, None]
+        # Keep top/front faces (positive along prefer_front_axis) plus side walls for base
+        if prefer_front_axis == 2:
+            keep = nn[:, 2] > 0.5  # All +Z top cap faces (solid continuous lines + frame!)
+        else:
+            keep = (nn[:, 2] > 0.5) | (np.abs(nn[:, 1]) > 0.5)
+        if not np.any(keep):
+            keep = np.ones(len(faces), dtype=bool)
+        filtered.append((verts, faces[keep], nn[keep], hx))
+
+    total_f = sum(len(f) for _, f, _, _ in filtered)
+    if total_f == 0:
+        return {"w": round(w_mm, 1), "h": round(h_mm, 1), "tris": [], "cols": [], "light_bg": True}
+
+    for verts, faces, nn, hx in filtered:
+        quota = max(200, int(round(max_tris * len(faces) / total_f)))
+        step = max(1, len(faces) // quota)
+        r0, g0, b0 = hex_to_rgb(hx)
+        for fi in range(0, len(faces), step):
+            i0, i1, i2 = faces[fi]
+            p0, p1, p2 = verts[i0], verts[i1], verts[i2]
+            nz = abs(float(nn[fi, 2]))
+            ny = float(nn[fi, 1])
+            shade = 0.65 + 0.30 * nz + 0.08 * ny
+            cr = int(np.clip(round(r0 * shade), 0, 255))
+            cg = int(np.clip(round(g0 * shade), 0, 255))
+            cb = int(np.clip(round(b0 * shade), 0, 255))
+            tris_out.append([
+                round(float(p0[0]), 2), round(float(p0[1]), 2), round(float(p0[2]), 2),
+                round(float(p1[0]), 2), round(float(p1[1]), 2), round(float(p1[2]), 2),
+                round(float(p2[0]), 2), round(float(p2[1]), 2), round(float(p2[2]), 2),
+            ])
+            cols_out.append(f"#{cr:02x}{cg:02x}{cb:02x}")
+    return {"w": round(w_mm, 1), "h": round(h_mm, 1), "tris": tris_out, "cols": cols_out, "light_bg": True}
+
+
 class FilamentPaintingEngine:
     """
     100% Offline Beer-Lambert TD Color Blending + Watertight Heightfield 3MF/STL Engine.
@@ -983,21 +1644,557 @@ class FilamentPaintingEngine:
         }
         return verts, faces, meta
 
+
+    def generate_line_portrait(self, params: Dict[str, Any], for_export: bool = False) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        rgb_src, _ = self.load_source_image(params, target_max_px=300)
+
+        width_mm = float(np.clip(params.get("lp_width_mm", 160.0), 60.0, 320.0))
+        ratios = {"1:1": 1.0, "4:5": 0.8, "3:4": 0.75, "2:3": 0.6667, "5:4": 1.25, "4:3": 1.3333, "3:2": 1.5}
+        aspect = ratios.get(str(params.get("lp_ratio", "4:5")), 0.8)
+        shape = str(params.get("lp_shape", "rounded"))
+        if shape == "heart":
+            aspect = 1.05
+        height_mm = round(width_mm / aspect, 1)
+
+        frame_w = float(np.clip(params.get("lp_frame_w", 5.0), 2.0, 15.0))
+        frame_h = float(np.clip(params.get("lp_frame_h", 1.6), 0.8, 4.0))
+        line_h = float(np.clip(params.get("lp_line_h", 1.0), 0.4, 3.0))
+        hanging_loop = bool(params.get("lp_hanging_loop", True))
+
+        style = str(params.get("lp_style", "straight"))
+        angle_deg = float(params.get("lp_angle", 45.0))
+        spacing = float(np.clip(params.get("lp_spacing", 1.8), 1.0, 4.0))
+        thin_line = float(np.clip(params.get("lp_min_line", 0.50), 0.40, spacing - 0.35))
+        min_gap = float(np.clip(params.get("lp_min_gap", 0.45), 0.30, spacing - thin_line))
+        max_line = max(thin_line + 0.08, spacing - min_gap)
+        wave_amp = float(np.clip(params.get("lp_wave_amp", 1.3), 0.2, 6.0))
+        wave_len = float(np.clip(params.get("lp_wave_len", 16.0), 4.0, 60.0))
+        arc_dir = str(params.get("lp_arc_dir", "bottom"))
+        invert_wall = bool(params.get("lp_invert_wall", False))
+        fil_hex = _normalize_hex_color(str(params.get("lp_fil_hex", "#18181b")), "#18181b")
+        wall_hex = _normalize_hex_color(str(params.get("lp_wall_hex", "#f1f5f9")), "#f1f5f9")
+
+        sub_u8, lum = _sample_framed_rgb_gray(
+            rgb_src,
+            aspect_w_over_h=width_mm / max(1.0, height_mm),
+            out_w=240,
+            out_h=max(60, int(round(240.0 * height_mm / max(1.0, width_mm)))),
+            zoom=float(params.get("crop_zoom", 1.0)),
+            pan_x=float(params.get("crop_pan_x", 0.0)),
+            pan_y=float(params.get("crop_pan_y", 0.0)),
+            auto_contrast=bool(params.get("lp_auto_contrast", True)),
+            brightness=float(params.get("lp_brightness", 0.0)),
+            contrast=float(params.get("lp_contrast", 1.15)),
+            midtones=float(params.get("lp_midtones", 0.0)),
+        )
+        # Clean white-clip on bright photo backgrounds so slightly shadowed walls stay 100% uniform thin lines
+        if bool(params.get("lp_auto_contrast", True)):
+            lum = np.clip((lum - 0.03) / 0.87, 0.0, 1.0)
+            lum = np.where(lum > 0.96, 1.0, lum)
+        lh, lw = lum.shape
+
+        def sample_darkness(pts: np.ndarray) -> np.ndarray:
+            u = (pts[:, 0] / width_mm) + 0.5
+            v = 0.5 - (pts[:, 1] / height_mm)
+            ix = np.clip(np.round(u * (lw - 1)).astype(np.int32), 0, lw - 1)
+            iy = np.clip(np.round(v * (lh - 1)).astype(np.int32), 0, lh - 1)
+            val = lum[iy, ix]
+            return (1.0 - val) if not invert_wall else val
+
+        outer, inner = _lp_build_frame(shape, width_mm, height_mm, frame_w, hanging_loop)
+        frame_ring = outer.difference(inner).buffer(0)
+        clip_region = inner.buffer(min(frame_w * 0.55, 1.8), quad_segs=6)
+
+        diag = math.hypot(width_mm, height_mm)
+        step_mm = 1.8 if for_export else 2.8
+        fam_geoms: List[Any] = []
+        total_lines = 0
+
+        def build_family(ang_deg: float, fam_spacing: float, fam_style: str) -> Any:
+            nonlocal total_lines
+            rad = math.radians(ang_deg)
+            ca, sa = math.cos(rad), math.sin(rad)
+            n_lines = int(math.ceil(diag / fam_spacing)) + 2
+            half_span = diag * 0.55
+            s_vals = np.arange(-half_span, half_span + step_mm, step_mm, dtype=np.float32)
+            offsets = (np.arange(-n_lines // 2, n_lines // 2 + 1) * fam_spacing).astype(np.float32)
+            ribs: List[Any] = []
+            for off in offsets:
+                if fam_style == "wavy":
+                    lat = off + wave_amp * np.sin((2.0 * math.pi / wave_len) * s_vals)
+                elif fam_style == "zigzag":
+                    phase = (s_vals / wave_len) % 1.0
+                    tri = 1.0 - 4.0 * np.abs(phase - 0.5)
+                    tri = np.tanh(tri * 2.2) / math.tanh(2.2)
+                    lat = off + wave_amp * tri
+                else:
+                    lat = np.full_like(s_vals, off)
+                xs = s_vals * ca - lat * sa
+                ys = s_vals * sa + lat * ca
+                if xs.max() < -width_mm * 0.55 or xs.min() > width_mm * 0.55:
+                    continue
+                if ys.max() < -height_mm * 0.55 or ys.min() > height_mm * 0.55:
+                    continue
+                pts = np.column_stack([xs, ys])
+                w_arr = thin_line + sample_darkness(pts) * (max_line - thin_line)
+                if fam_style == "crosshatch":
+                    w_arr = np.maximum(thin_line, w_arr * 0.72)
+                rib = _lp_ribbon(pts, w_arr)
+                if rib is not None:
+                    cl = rib.intersection(clip_region)
+                    if not cl.is_empty:
+                        ribs.append(cl)
+            total_lines += len(ribs)
+            return _shp_unary_union(ribs).buffer(0) if ribs else _ShpPolygon()
+
+        if style == "arcs":
+            origins = {
+                "bottom": (0.0, -height_mm * 0.72), "top": (0.0, height_mm * 0.72),
+                "left": (-width_mm * 0.72, 0.0), "right": (width_mm * 0.72, 0.0),
+                "corner": (-width_mm * 0.58, -height_mm * 0.58),
+            }
+            ox, oy = origins.get(arc_dir, origins["bottom"])
+            max_r = math.hypot(width_mm * 1.4, height_mm * 1.4)
+            ribs: List[Any] = []
+            r = spacing
+            while r < max_r:
+                n_pts = max(36, int(round((2.0 * math.pi * r) / step_mm)))
+                th = np.linspace(0.0, 2.0 * math.pi, n_pts, endpoint=False, dtype=np.float32)
+                xs = ox + r * np.cos(th)
+                ys = oy + r * np.sin(th)
+                in_b = (np.abs(xs) <= width_mm * 0.55) & (np.abs(ys) <= height_mm * 0.55)
+                if np.any(in_b):
+                    idx = np.where(in_b)[0]
+                    for seg_idx in np.split(idx, np.where(np.diff(idx) > 1)[0] + 1):
+                        if len(seg_idx) < 3:
+                            continue
+                        pts = np.column_stack([xs[seg_idx], ys[seg_idx]])
+                        w_arr = thin_line + sample_darkness(pts) * (max_line - thin_line)
+                        rib = _lp_ribbon(pts, w_arr)
+                        if rib is not None:
+                            cl = rib.intersection(clip_region)
+                            if not cl.is_empty:
+                                ribs.append(cl)
+                r += spacing
+            total_lines = len(ribs)
+            fam_geoms.append(_shp_unary_union(ribs).buffer(0) if ribs else _ShpPolygon())
+        elif style == "crosshatch":
+            # Keep two perpendicular families separate during extrusion for 10x speed & 0 open edges
+            fam_geoms.append(build_family(angle_deg, spacing * 1.25, "crosshatch"))
+            fam_geoms.append(build_family(angle_deg + 90.0, spacing * 1.25, "crosshatch"))
+        else:
+            fam_geoms.append(build_family(angle_deg, spacing, style))
+
+        # Extrude each family + frame as watertight 0-open-edge shells
+        mesh_parts: List[Tuple[np.ndarray, np.ndarray]] = []
+        simp = 0.05 if for_export else 0.12
+        for fg in fam_geoms:
+            if not fg.is_empty:
+                mesh_parts.append(_extrude_shp_watertight(fg, 0.0, line_h, simplify_tol=simp))
+        mesh_parts.append(_extrude_shp_watertight(frame_ring, 0.0, frame_h, simplify_tol=0.03))
+        verts, faces = _merge_vf_parts(mesh_parts)
+        open_edges = count_open_edges_fast(faces) if for_export else 0
+
+        # 2D Wall Preview PNG
+        bx0, by0, bx1, by1 = outer.bounds
+        pad = 6.0
+        wall_rgb = hex_to_rgb(wall_hex)
+        fil_rgb = hex_to_rgb(fil_hex)
+        sim_hi = _rasterize_polys_rgba(
+            [(fg, fil_rgb) for fg in fam_geoms] + [(frame_ring, fil_rgb)],
+            (bx0 - pad, by0 - pad, bx1 + pad, by1 + pad),
+            out_w=680,
+            bg_rgb=wall_rgb,
+        )
+        hh2, ww2 = (sim_hi.shape[0] // 2) * 2, (sim_hi.shape[1] // 2) * 2
+        sim_rgba = sim_hi[:hh2, :ww2].reshape(hh2 // 2, 2, ww2 // 2, 2, 4).mean(axis=(1, 3)).astype(np.uint8)
+        orig_rgba = np.dstack([sub_u8, np.full(sub_u8.shape[:2], 255, dtype=np.uint8)])
+
+        vol_mm3 = sum(float(fg.area) * line_h for fg in fam_geoms if not fg.is_empty) + float(frame_ring.area) * frame_h
+        grams_pla = round((vol_mm3 / 1000.0) * 1.24, 1)
+        meta: Dict[str, Any] = {
+            "width_mm": round(width_mm, 1),
+            "height_mm": round(height_mm, 1),
+            "max_z_mm": round(max(frame_h, line_h), 2),
+            "grams_pla": grams_pla,
+            "line_count": total_lines,
+            "swaps": [{
+                "layer": 1, "z_mm": round(max(frame_h, line_h), 2),
+                "name": f"1-Color {style.title()} ({total_lines} lines · {thin_line:.2f}-{max_line:.2f} mm)",
+                "hex": fil_hex, "td": 0.6,
+            }],
+        }
+        p3d = _build_colored_preview_3d([(verts, faces, fil_hex)], width_mm, height_mm, max_tris=9000, prefer_front_axis=2)
+
+        res: Dict[str, Any] = {
+            "ok": True,
+            "studio_mode": "line_portrait",
+            "sim_png": _encode_rgba_png_data_url(sim_rgba),
+            "orig_png": _encode_rgba_png_data_url(orig_rgba),
+            "lut_hex": [wall_hex, fil_hex],
+            "preview_3d": p3d,
+            "meta": meta,
+            "swap_text": (
+                f"Line Portrait (1-Color Wall Art)\n"
+                f"Size: {width_mm:.1f} x {height_mm:.1f} x {max(frame_h, line_h):.2f} mm\n"
+                f"Style: {style} | Lines: {total_lines} ({thin_line:.2f}-{max_line:.2f} mm)\n"
+                f"Recommended Slicer: 0.4 mm nozzle, 0.2 mm layers, Arachne wall generator, 1st layer 30-50 mm/s."
+            ),
+            "triangles": int(len(faces)),
+            "open_edges": int(open_edges),
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            "filename": f"line_portrait_{style}_{int(width_mm)}mm.3mf",
+        }
+        if for_export:
+            full_2d = _shp_unary_union(fam_geoms + [frame_ring]).buffer(0)
+            svg_bytes = _shp_to_svg_str(full_2d, width_mm, height_mm, fill=fil_hex).encode("utf-8")
+            stl_bytes = pack_binary_stl_bytes(verts, faces)
+            threemf_bytes = pack_3mf_bytes(verts, faces, f"LinePortrait_{style}", res["swap_text"])
+            res["b64_3mf"] = base64.b64encode(threemf_bytes).decode("ascii")
+            res["b64_stl"] = base64.b64encode(stl_bytes).decode("ascii")
+            res["b64_svg"] = base64.b64encode(svg_bytes).decode("ascii")
+        return res
+
+    def generate_line_art_stand(self, params: Dict[str, Any], for_export: bool = False) -> Dict[str, Any]:
+        t0 = time.perf_counter()
+        rgb_src, _ = self.load_source_image(params, target_max_px=300)
+
+        input_mode = str(params.get("ls_input_mode", "people"))
+        drawing_w = float(np.clip(params.get("ls_width_mm", 140.0), 60.0, 300.0))
+        line_w = float(np.clip(params.get("ls_line_w", 1.4), 0.9, 3.0))
+        draw_thick = float(np.clip(params.get("ls_thickness_mm", 3.0), 1.6, 6.0))
+        bar_h = float(np.clip(params.get("ls_bar_h", 6.0), 3.0, 12.0))
+        detail_pct = float(np.clip(params.get("ls_detail", 55.0), 0.0, 100.0))
+        speck_mm2 = float(np.clip(params.get("ls_speck_mm2", 6.0), 0.0, 40.0))
+        loose_mode = str(params.get("ls_loose_mode", "bridge"))
+
+        make_base = bool(params.get("ls_make_base", True))
+        slot_fit = float(np.clip(params.get("ls_slot_fit", 0.25), 0.10, 0.60))
+        base_depth = float(np.clip(params.get("ls_base_depth", 30.0), 18.0, 60.0))
+        base_h = float(np.clip(params.get("ls_base_h", 10.0), 6.0, 20.0))
+        msg = str(params.get("ls_message", "We love you")).strip()
+        text_style = str(params.get("ls_text_style", "engraved"))
+        font_style = str(params.get("ls_font_style", "sans"))
+        draw_hex = _normalize_hex_color(str(params.get("ls_draw_hex", "#18181b")), "#18181b")
+        base_hex = _normalize_hex_color(str(params.get("ls_base_hex", "#d4b483")), "#d4b483")
+
+        src_h, src_w = rgb_src.shape[:2]
+        aspect = max(0.45, min(2.2, src_w / max(1.0, float(src_h))))
+        drawing_h = round(drawing_w / aspect, 1)
+        grid_w = 210 if for_export else 160
+        grid_h = max(60, int(round(grid_w * drawing_h / max(1.0, drawing_w))))
+
+        sub_u8, lum = _sample_framed_rgb_gray(
+            rgb_src,
+            aspect_w_over_h=drawing_w / max(1.0, drawing_h),
+            out_w=grid_w,
+            out_h=grid_h,
+            zoom=float(params.get("crop_zoom", 1.0)),
+            pan_x=float(params.get("crop_pan_x", 0.0)),
+            pan_y=float(params.get("crop_pan_y", 0.0)),
+            auto_contrast=True,
+            brightness=0.0,
+            contrast=1.1,
+            midtones=0.0,
+        )
+
+        raw_lines: List[_ShpLineString] = []
+        if input_mode == "sketch":
+            thr = 0.25 + (detail_pct / 100.0) * 0.55
+            sm_sk = _np_box_blur_3x3((lum < thr).astype(np.float32), passes=1)
+            raw_lines = _scalar_to_shp_lines(sm_sk, 0.45, drawing_w, drawing_h, min_len_mm=2.5, smooth_passes=1, simplify_tol=0.35)
+        elif input_mode == "other":
+            smooth = _np_box_blur_3x3(lum, passes=2)
+            mag = _sobel_mag_2d(smooth)
+            p_hi = float(np.percentile(mag, 93.0 - (detail_pct / 100.0) * 24.0))
+            raw_lines = _scalar_to_shp_lines(mag, max(0.10, p_hi), drawing_w, drawing_h, min_len_mm=4.5, smooth_passes=2, simplify_tol=0.45)
+        else:
+            # 100% offline Minimalist Faceless People extraction:
+            # 1) Border flood-fill background out so interior light skin/shirts stay solid
+            rgb_f = sub_u8.astype(np.float32) / 255.0
+            border_px = np.concatenate([rgb_f[0, :, :], rgb_f[: int(grid_h * 0.7), 0, :], rgb_f[: int(grid_h * 0.7), -1, :]], axis=0)
+            bg_med = np.median(border_px, axis=0)
+            bg_dist = np.linalg.norm(rgb_f - bg_med[None, None, :], axis=2)
+            bg_bdist = np.linalg.norm(border_px - bg_med[None, :], axis=1)
+            bg_thr = float(np.clip(np.percentile(bg_bdist, 92.0) * 2.2 + 0.08, 0.11, 0.34))
+            bg_cand = bg_dist < bg_thr
+            bg_filled = _border_flood_bg(bg_cand, max_iters=110)
+            fg = ~bg_filled
+            fg = _morph_erode(_morph_dilate(fg, passes=2), passes=2)
+            fg = _morph_dilate(_morph_erode(fg, passes=1), passes=1)
+            fg[0, :] = False
+            fg[:, 0] = False
+            fg[:, -1] = False
+
+            # Smooth outer silhouette contour (continuous pen-like curve!)
+            fg_smooth = _np_box_blur_3x3(fg.astype(np.float32), passes=2)
+            raw_lines.extend(_scalar_to_shp_lines(fg_smooth, 0.5, drawing_w, drawing_h, min_len_mm=8.0, smooth_passes=2, simplify_tol=0.55))
+
+            # 2) YCbCr skin detector -> suppress interior eyes/nose/mouth/cheek clutter for minimalist faceless look
+            r8 = sub_u8[:, :, 0].astype(np.float32)
+            g8 = sub_u8[:, :, 1].astype(np.float32)
+            b8 = sub_u8[:, :, 2].astype(np.float32)
+            yy = 0.299 * r8 + 0.587 * g8 + 0.114 * b8
+            cb = 128.0 - 0.168736 * r8 - 0.331264 * g8 + 0.5 * b8
+            cr = 128.0 + 0.5 * r8 - 0.418688 * g8 - 0.081312 * b8
+            skin_raw = fg & (yy > 50.0) & (cb >= 74.0) & (cb <= 132.0) & (cr >= 131.0) & (cr <= 180.0)
+            skin_clean = _morph_erode(_morph_dilate(skin_raw, passes=3), passes=2)
+            # Clean hairline / neck-collar boundary between skin and hair/clothing
+            if np.count_nonzero(skin_clean) > 40:
+                skin_f = _np_box_blur_3x3(_morph_dilate(skin_clean, passes=1).astype(np.float32), passes=2)
+                skin_masked = np.where(fg, skin_f, 0.0)
+                raw_lines.extend(_scalar_to_shp_lines(skin_masked, 0.5, drawing_w, drawing_h, min_len_mm=10.0, smooth_passes=2, simplify_tol=0.65))
+
+            # 3) Optional clothing / collar seams OUTSIDE the interior face-skin zone
+            if detail_pct > 5.0:
+                smooth = _np_box_blur_3x3(lum, passes=3)
+                mag = _sobel_mag_2d(smooth)
+                non_face = _morph_erode(fg, passes=2) & (~_morph_dilate(skin_clean, passes=2))
+                mag_cloth = np.where(non_face, mag, 0.0)
+                nz = mag_cloth[mag_cloth > 0.01]
+                if nz.size > 30:
+                    p_thr = float(np.percentile(nz, 92.0 - (detail_pct / 100.0) * 28.0))
+                    raw_lines.extend(_scalar_to_shp_lines(mag_cloth, max(0.14, p_thr), drawing_w, drawing_h, min_len_mm=12.0, smooth_passes=2, simplify_tol=0.65))
+        half_lw = line_w * 0.5
+        buffered = [ls.buffer(half_lw, cap_style="round", join_style="round", quad_segs=4) for ls in raw_lines]
+
+        # Interactive Draw / Erase strokes from UI canvas
+        erase_polys: List[Any] = []
+        for st in (params.get("stand_strokes") or []):
+            pts_n = st.get("pts") or []
+            if len(pts_n) < 2:
+                continue
+            pts_mm = [((float(p[0]) - 0.5) * drawing_w, (1.0 - float(p[1])) * drawing_h) for p in pts_n]
+            rad_mm = max(half_lw, float(st.get("r_norm", 0.025)) * drawing_w)
+            if st.get("tool") == "erase":
+                erase_polys.append(_ShpLineString(pts_mm).buffer(rad_mm, cap_style="round", join_style="round", quad_segs=5))
+            else:
+                buffered.append(_ShpLineString(pts_mm).buffer(half_lw, cap_style="round", join_style="round", quad_segs=5))
+
+        art_union = _shp_unary_union(buffered).buffer(0) if buffered else _ShpPolygon()
+        if erase_polys and not art_union.is_empty:
+            art_union = art_union.difference(_shp_unary_union(erase_polys)).buffer(0)
+        if speck_mm2 > 0.0 and not art_union.is_empty:
+            kept = [p for p in _iter_shp_polys(art_union) if p.area >= speck_mm2]
+            art_union = _shp_unary_union(kept).buffer(0) if kept else _ShpPolygon()
+
+        bottom_bar = _shp_box(-drawing_w * 0.5, 0.0, drawing_w * 0.5, bar_h)
+        art_shifted = _shp_translate(art_union, xoff=0.0, yoff=bar_h - 0.8) if not art_union.is_empty else _ShpPolygon()
+        combined = _shp_unary_union([bottom_bar, art_shifted]).buffer(0)
+        comps = _iter_shp_polys(combined)
+
+        main_polys: List[Any] = []
+        loose_polys: List[Any] = []
+        for c in comps:
+            if c.intersects(bottom_bar.buffer(0.2)):
+                main_polys.append(c)
+            else:
+                loose_polys.append(c)
+
+        main_union = _shp_unary_union(main_polys).buffer(0) if main_polys else bottom_bar
+        bridges: List[Any] = []
+        if loose_polys and loose_mode == "bridge":
+            rem = list(loose_polys)
+            while rem:
+                bi, bd, bpts = 0, 1e9, None
+                for i, lp in enumerate(rem):
+                    p1, p2 = _shp_nearest_points(lp, main_union)
+                    d = p1.distance(p2)
+                    if d < bd:
+                        bd, bi, bpts = d, i, (p1, p2)
+                lp = rem.pop(bi)
+                if bpts is not None:
+                    br = _ShpLineString([bpts[0], bpts[1]]).buffer(half_lw * 0.92, cap_style="round", quad_segs=4)
+                    bridges.append(br)
+                    main_union = _shp_unary_union([main_union, lp, br]).buffer(0)
+
+        final_draw_2d = main_union
+        v_draw, f_draw = _extrude_shp_watertight(final_draw_2d, 0.0, draw_thick, simplify_tol=0.06 if for_export else 0.14)
+
+        v_base = np.zeros((0, 3), dtype=np.float32)
+        f_base = np.zeros((0, 3), dtype=np.int32)
+        v_text = np.zeros((0, 3), dtype=np.float32)
+        f_text = np.zeros((0, 3), dtype=np.int32)
+        base_w = drawing_w + 16.0
+        slot_y = base_depth * 0.18
+        slot_depth = min(bar_h, base_h - 2.2)
+        z_floor = max(2.0, base_h - slot_depth)
+
+        if make_base:
+            r_c = min(6.0, base_depth * 0.25)
+            base_outer = _shp_box(-base_w * 0.5 + r_c, -base_depth * 0.5 + r_c, base_w * 0.5 - r_c, base_depth * 0.5 - r_c).buffer(r_c, quad_segs=10)
+            slot_w = drawing_w + 2.0 * slot_fit
+            slot_d = draw_thick + 2.0 * slot_fit
+            slot_rect = _shp_box(-slot_w * 0.5, slot_y - slot_d * 0.5, slot_w * 0.5, slot_y + slot_d * 0.5)
+            text_poly = None
+            if msg and text_style in ("engraved", "raised"):
+                front_h = max(6.0, (slot_y - slot_d * 0.5) - (-base_depth * 0.5) - 3.0)
+                text_cy = (-base_depth * 0.5 + (slot_y - slot_d * 0.5)) * 0.5
+                text_poly = _text_to_shp_poly(msg, max_w=base_w - 14.0, max_h=front_h, style=font_style, cx=0.0, cy=text_cy)
+            bparts: List[Tuple[np.ndarray, np.ndarray]] = [_extrude_shp_watertight(base_outer, 0.0, z_floor)]
+            sring = base_outer.difference(slot_rect).buffer(0)
+            if text_poly is not None and text_style == "engraved":
+                z_eng = max(z_floor + 0.4, base_h - 0.8)
+                bparts.append(_extrude_shp_watertight(sring, z_floor - 0.02, z_eng))
+                bparts.append(_extrude_shp_watertight(sring.difference(text_poly).buffer(0), z_eng - 0.02, base_h))
+            else:
+                bparts.append(_extrude_shp_watertight(sring, z_floor - 0.02, base_h))
+                if text_poly is not None and text_style == "raised":
+                    v_text, f_text = _extrude_shp_watertight(text_poly, base_h - 0.02, base_h + 0.8)
+            v_base, f_base = _merge_vf_parts(bparts)
+
+        # Build 3D assembled preview (drawing standing upright in the base slot!)
+        p3d_parts: List[Tuple[np.ndarray, np.ndarray, str]] = []
+        if len(v_draw) > 0:
+            # Rotate flat XY drawing (+Y up, Z thickness) to stand upright in slot (X, Y=slot_y-z, Z=y+z_floor)
+            vd_stand = np.empty_like(v_draw)
+            vd_stand[:, 0] = v_draw[:, 0]
+            vd_stand[:, 1] = slot_y + (draw_thick * 0.5 - v_draw[:, 2]) if make_base else -v_draw[:, 2]
+            vd_stand[:, 2] = v_draw[:, 1] + (z_floor if make_base else 0.0)
+            p3d_parts.append((vd_stand, f_draw, draw_hex))
+        if len(v_base) > 0:
+            p3d_parts.append((v_base, f_base, base_hex))
+        if len(v_text) > 0:
+            p3d_parts.append((v_text, f_text, draw_hex))
+        elif make_base and text_poly is not None and text_style == "engraved":
+            # Visual-only dark shadow inlay so engraved message is clearly readable in 3D preview
+            z_eng_vis = max(z_floor + 0.4, base_h - 0.8)
+            vt_vis, ft_vis = _extrude_shp_watertight(text_poly, z_eng_vis, base_h - 0.05)
+            if len(vt_vis) > 0:
+                br, bg_c, bb = hex_to_rgb(base_hex)
+                eng_hex = "#{:02x}{:02x}{:02x}".format(max(20, int(br * 0.45)), max(16, int(bg_c * 0.42)), max(12, int(bb * 0.36)))
+                p3d_parts.append((vt_vis, ft_vis, eng_hex))
+        p3d = _build_colored_preview_3d(p3d_parts, max(base_w, drawing_w), max(drawing_h + bar_h, base_depth), max_tris=9000, prefer_front_axis=1)
+
+        # 2D Preview: photo underneath + black connected outlines + red loose parts + amber bridges
+        draw_rgb = hex_to_rgb(draw_hex)
+        layers_2d: List[Tuple[Any, Tuple[int, int, int]]] = [
+            (_shp_unary_union(main_polys).buffer(0) if main_polys else bottom_bar, draw_rgb),
+        ]
+        if loose_polys:
+            layers_2d.append((_shp_unary_union(loose_polys).buffer(0), (220, 38, 38)))
+        if bridges:
+            layers_2d.append((_shp_unary_union(bridges).buffer(0), (245, 158, 11)))
+        sim_rgba = _rasterize_polys_rgba(
+            layers_2d,
+            (-drawing_w * 0.5, 0.0, drawing_w * 0.5, drawing_h + bar_h),
+            out_w=340,
+            bg_img_rgb=sub_u8,
+        )
+        orig_rgba = np.dstack([sub_u8, np.full(sub_u8.shape[:2], 255, dtype=np.uint8)])
+
+        open_edges = 0
+        if for_export:
+            open_edges = count_open_edges_fast(f_draw) + count_open_edges_fast(f_base) + count_open_edges_fast(f_text)
+
+        draw_vol = float(final_draw_2d.area * draw_thick) / 1000.0
+        base_vol = (base_w * base_depth * base_h * 0.82) / 1000.0 if make_base else 0.0
+        grams_pla = round((draw_vol + base_vol) * 1.24, 1)
+        total_tris = int(len(f_draw) + len(f_base) + len(f_text))
+        meta: Dict[str, Any] = {
+            "width_mm": round(base_w if make_base else drawing_w, 1),
+            "height_mm": round(drawing_h + bar_h, 1),
+            "max_z_mm": round(base_h if make_base else draw_thick, 2),
+            "grams_pla": grams_pla,
+            "loose_count": len(loose_polys),
+            "bridged_count": len(bridges),
+            "swaps": [
+                {"layer": 1, "z_mm": round(draw_thick, 1), "name": f"Drawing ({drawing_w:.0f}mm · {len(loose_polys)} loose)", "hex": draw_hex, "td": 0.6},
+            ] + ([{"layer": 2, "z_mm": round(base_h, 1), "name": f"Slotted Base ({slot_fit:.2f}mm fit)", "hex": base_hex, "td": 2.0}] if make_base else []),
+        }
+        res: Dict[str, Any] = {
+            "ok": True,
+            "studio_mode": "line_stand",
+            "sim_png": _encode_rgba_png_data_url(sim_rgba),
+            "orig_png": _encode_rgba_png_data_url(orig_rgba),
+            "lut_hex": [draw_hex, base_hex],
+            "preview_3d": p3d,
+            "meta": meta,
+            "swap_text": (
+                f"Line Art Photo Stand\n"
+                f"Drawing: {drawing_w:.0f} x {drawing_h + bar_h:.0f} x {draw_thick:.1f} mm (print flat, no supports)\n"
+                f"Base: {base_w:.0f} x {base_depth:.0f} x {base_h:.1f} mm (slot fit +{slot_fit:.2f} mm)\n"
+                f"Message: {msg or '(none)'} ({text_style})"
+            ),
+            "triangles": total_tris,
+            "open_edges": int(open_edges),
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            "filename": f"line_art_stand_{int(drawing_w)}mm.3mf",
+        }
+        if for_export:
+            # Lay drawing and base flat side-by-side in 3MF for 1-click flat printing (zero supports)
+            export_parts: List[Dict[str, Any]] = []
+            y_shift_all = 0.0
+            if make_base and len(v_base) > 0 and len(v_draw) > 0:
+                total_y = base_depth + 8.0 + drawing_h + bar_h
+                y_shift_all = -total_y * 0.5 + base_depth * 0.5
+            if len(v_draw) > 0:
+                vd_flat = v_draw.copy()
+                vd_flat[:, 1] += (base_depth * 0.5 + 8.0 + y_shift_all) if make_base else -((drawing_h + bar_h) * 0.5)
+                export_parts.append({"name": "Line_Art_Drawing", "verts": vd_flat, "faces": f_draw, "extruder": 1, "hex": draw_hex})
+            if make_base and len(v_base) > 0:
+                vb_flat = v_base.copy()
+                vb_flat[:, 1] += y_shift_all
+                export_parts.append({"name": "Slotted_Base", "verts": vb_flat, "faces": f_base, "extruder": 2, "hex": base_hex})
+                if len(v_text) > 0:
+                    vt_flat = v_text.copy()
+                    vt_flat[:, 1] += y_shift_all
+                    export_parts.append({"name": "Base_Message_Text", "verts": vt_flat, "faces": f_text, "extruder": 1, "hex": draw_hex})
+            if len(export_parts) > 1:
+                threemf_bytes = pack_3mf_multipart_bytes(export_parts, "LineArtStand", meta, res["swap_text"])
+            else:
+                threemf_bytes = pack_3mf_bytes(v_draw, f_draw, "LineArtDrawing", res["swap_text"])
+            stl_draw = pack_binary_stl_bytes(v_draw, f_draw)
+            stl_base = pack_binary_stl_bytes(v_base, f_base) if len(v_base) > 0 else b""
+            svg_bytes = _shp_to_svg_str(final_draw_2d, drawing_w, drawing_h + bar_h, fill=draw_hex).encode("utf-8")
+            res["b64_3mf"] = base64.b64encode(threemf_bytes).decode("ascii")
+            res["b64_stl"] = base64.b64encode(stl_draw).decode("ascii")
+            res["b64_base_stl"] = base64.b64encode(stl_base).decode("ascii") if stl_base else ""
+            res["b64_svg"] = base64.b64encode(svg_bytes).decode("ascii")
+        return res
+
     def generate_painting(self, params: Dict[str, Any], for_export: bool = False) -> Dict[str, Any]:
         t0 = time.perf_counter()
         studio_mode = str(params.get("studio_mode") or "painting")
+        if studio_mode == "line_portrait":
+            return self.generate_line_portrait(params, for_export=for_export)
+        if studio_mode == "line_stand":
+            return self.generate_line_art_stand(params, for_export=for_export)
 
         if studio_mode == "td_calibration":
             verts, faces, meta = self.build_td_calibration_strip(params)
             oe = count_open_edges_fast(faces)
+            layer_h_c = max(0.04, min(0.24, float(params.get("layer_h", 0.08))))
+            steps_c = int(meta.get("steps", 10))
+            step_layers_c = max(1, min(4, int(params.get("cal_step_layers", 2))))
+            w_mm_c = float(meta.get("width_mm", 110.0))
+            h_mm_c = float(meta.get("height_mm", 32.0))
+            gw_c, gh_c = int(round(w_mm_c)), int(round(h_mm_c))
+            z_cal = np.full((gh_c, gw_c), layer_h_c * (steps_c * step_layers_c + 2), dtype=np.float32)
+            rgb_cal = np.full((gh_c, gw_c, 3), (71, 85, 105), dtype=np.uint8)
+            for s in range(steps_c):
+                c0 = 5 + s * 10
+                c1 = c0 + 10
+                sz = max(layer_h_c, (s + 1) * step_layers_c * layer_h_c)
+                z_cal[4 : gh_c - 4, c0:c1] = sz
+                al = 1.0 - math.exp(-sz / 0.85)
+                rgb_cal[4 : gh_c - 4, c0:c1] = (
+                    int(round(24 + al * 214)),
+                    int(round(48 + al * 198)),
+                    int(round(78 + al * 174)),
+                )
+            sim_cal_rgba = _render_td_calibration_2d(steps_c, step_layers_c, layer_h_c, float(meta.get("max_z_mm", 1.76)))
             out: Dict[str, Any] = {
                 "ok": True,
                 "studio_mode": "td_calibration",
+                "sim_png": _encode_rgba_png_data_url(sim_cal_rgba),
+                "orig_png": _encode_rgba_png_data_url(sim_cal_rgba),
                 "meta": meta,
                 "triangles": int(faces.shape[0]),
                 "open_edges": int(oe),
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                "preview_3d": build_preview_3d_decimated(verts, faces, None, max_tris=2400),
+                "preview_3d": build_preview_3d_grid(z_cal, rgb_cal, np.ones((gh_c, gw_c), dtype=bool), w_mm_c, h_mm_c, max_grid=112),
             }
             if for_export:
                 swap_txt = self.format_swap_instructions(meta)
@@ -1107,7 +2304,7 @@ class FilamentPaintingEngine:
             return _encode_rgba_png_data_url(arr_rgba)
 
         # Decimated 3D preview colored by simulated TD RGB
-        preview_3d = build_preview_3d_grid(z_map, sim_rgb, mask, width_mm, height_mm, max_grid=104)
+        preview_3d = build_preview_3d_grid(z_map, sim_rgb, mask, width_mm, height_mm, max_grid=124)
 
         res: Dict[str, Any] = {
             "ok": True,
@@ -1541,9 +2738,7 @@ def pack_3mf_multipart_bytes(
         zf.writestr("_rels/.rels", rels)
         zf.writestr("3D/3dmodel.model", model_xml)
         zf.writestr("Metadata/model_settings.config", model_settings_xml)
-        proj_cfg = _build_live_project_settings(fil_colors)
-        if proj_cfg:
-            zf.writestr("Metadata/project_settings.config", proj_cfg)
+        # Keep geometry + model_settings only so OrcaSlicer preserves the user's active printer & filaments
         if swap_notes:
             zf.writestr("Metadata/swap_instructions.txt", swap_notes)
     return buf.getvalue()
@@ -1864,10 +3059,14 @@ button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35);
       <span class="badge">v{PLUGIN_VERSION} · TD Optical Engine</span>
     </div>
     <div class="top-actions">
-      <select id="studioMode" style="width:185px;">
-        <option value="painting">Mode: Filament Painting</option>
+      <select id="studioMode" style="width:215px;">
+        <option value="painting">Mode: Filament Painting (TD)</option>
+        <option value="line_portrait">Mode: Line Portrait (1-Color)</option>
+        <option value="line_stand">Mode: Line Art Stand (Gift)</option>
         <option value="td_calibration">Mode: TD Calibration Strip</option>
       </select>
+      <button class="small" id="btnUndo" title="Undo (Ctrl+Z)">Undo</button>
+      <button class="small" id="btnRedo" title="Redo (Ctrl+Y)">Redo</button>
       <select id="langSel" style="width:92px;">
         <option value="en">English</option>
         <option value="pt">Portugues</option>
@@ -1877,7 +3076,10 @@ button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35);
         <option value="zh">Zhongwen</option>
         <option value="ja">Nihongo</option>
       </select>
-      <button class="small" id="btnCopySwaps">Copy Swap Recipe</button>
+      <button class="small" id="btnCopySwaps">Copy Recipe</button>
+      <button class="small" id="btnExportPNG" style="display:none;">PNG</button>
+      <button class="small" id="btnExportSVG" style="display:none;">SVG</button>
+      <button class="small" id="btnExportBaseSTL" style="display:none;">Base STL</button>
       <button class="accent" id="btnExportSTL">Export STL</button>
       <button class="primary" id="btnExport3MF">Export / Load 3MF</button>
     </div>
@@ -1885,7 +3087,7 @@ button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35);
 
   <div class="sidebar">
     <!-- 1. Artwork & Presets -->
-    <div class="card">
+    <div class="card" id="artworkCard">
       <div class="card-title"><span id="t_art">1. Artwork & 1-Click Presets</span></div>
       <div class="row">
         <select id="presetSel">
@@ -1899,7 +3101,16 @@ button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35);
       </div>
       <div class="dropzone" id="dropzone">Click or drop PNG / JPG / WEBP image here</div>
       <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" style="display:none;">
-      <div class="grid2">
+      <div class="grid2" style="margin-top:4px;">
+        <label><span>Zoom <strong id="cropZoomVal">100%</strong></span><input type="range" id="cropZoom" min="0.7" max="2.8" step="0.05" value="1.0"></label>
+        <label>Pan X / Y
+          <div class="row" style="gap:4px;">
+            <input type="range" id="cropPanX" min="-0.6" max="0.6" step="0.02" value="0" title="Pan X">
+            <input type="range" id="cropPanY" min="-0.6" max="0.6" step="0.02" value="0" title="Pan Y">
+          </div>
+        </label>
+      </div>
+      <div class="grid2" id="fpMapRow">
         <label>Map Mode
           <select id="mapMode">
             <option value="luminance">Luminance TD Blend</option>
@@ -1919,6 +3130,31 @@ button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35);
       </div>
     </div>
 
+    <div id="tdCalControls" style="display:none;flex-direction:column;gap:10px;">
+      <div class="card">
+        <div class="card-title"><span>1. TD Calibration Strip Settings</span></div>
+        <div style="font-size:11px;color:var(--muted);line-height:1.45;">
+          Prints a fast 1-roll stepped card (100% infill). Hold over a dark surface or backlight &mdash; the first completely solid step is your filament&rsquo;s real <strong>Transmission Distance (TD)</strong>.
+        </div>
+        <div class="grid2" style="margin-top:6px;">
+          <label>Layer Height (mm)
+            <select id="calLayerH">
+              <option value="0.08" selected>0.08 mm (Standard)</option>
+              <option value="0.10">0.10 mm</option>
+              <option value="0.12">0.12 mm</option>
+              <option value="0.16">0.16 mm (Fast)</option>
+            </select>
+          </label>
+          <label>Steps (6&ndash;16)
+            <input type="number" id="calSteps" value="10" min="6" max="16" step="1">
+          </label>
+          <label>Layers / Step
+            <input type="number" id="calStepLayers" value="2" min="1" max="4" step="1">
+          </label>
+        </div>
+      </div>
+    </div>
+    <div id="fpControls" style="display:flex;flex-direction:column;gap:10px;">
     <!-- 2. Filament Stack (Beer-Lambert TD) -->
     <div class="card">
       <div class="card-title">
@@ -1992,6 +3228,199 @@ button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35);
   
       </div>
     </details>
+    </div><!-- /fpControls -->
+
+    <!-- LINE PORTRAIT (1-COLOR WALL ART) CONTROLS -->
+    <div id="lpControls" style="display:none;flex-direction:column;gap:10px;">
+      <div class="card">
+        <div class="card-title"><span>2. Frame &amp; Size (1-Color Wall Art)</span></div>
+        <div class="grid2">
+          <label>Frame Shape
+            <select id="lpShape">
+              <option value="rounded" selected>Rounded Rectangle</option>
+              <option value="rect">Rectangle</option>
+              <option value="circle">Circle / Oval</option>
+              <option value="arch">Arch</option>
+              <option value="heart">Heart</option>
+            </select>
+          </label>
+          <label>Proportions
+            <select id="lpRatio">
+              <option value="1:1">Square 1:1</option>
+              <option value="4:5" selected>Portrait 4:5</option>
+              <option value="3:4">Portrait 3:4</option>
+              <option value="2:3">Portrait 2:3</option>
+              <option value="5:4">Landscape 5:4</option>
+              <option value="4:3">Landscape 4:3</option>
+              <option value="3:2">Landscape 3:2</option>
+            </select>
+          </label>
+          <label>Width (mm)<input type="number" id="lpWidthMm" value="160" min="60" max="320" step="5"></label>
+          <label>Fit to Printer Bed
+            <select id="lpPrinterFit">
+              <option value="">Custom size</option>
+              <option value="168">A1 mini / MINI+ (168mm)</option>
+              <option value="198">Prusa MK4S (198mm)</option>
+              <option value="208">Ender-3 V3 / K1 (208mm)</option>
+              <option value="244">A1 / P1S / X1C (244mm)</option>
+              <option value="288">K1 Max / 300mm (288mm)</option>
+            </select>
+          </label>
+        </div>
+        <div class="row" style="justify-content:space-between;margin-top:4px;">
+          <label style="flex-direction:row;align-items:center;gap:6px;"><input type="checkbox" id="lpHangingLoop" checked> Hanging loop (5mm hole)</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>3. Line Style &amp; FDM Spacing</span></div>
+        <div class="grid2">
+          <label>Line Style
+            <select id="lpStyle">
+              <option value="straight" selected>Straight (Classic)</option>
+              <option value="wavy">Wavy (Sine)</option>
+              <option value="zigzag">Zigzag (Graphic)</option>
+              <option value="arcs">Arcs (Ripples)</option>
+              <option value="crosshatch">Crosshatch (Stiffest)</option>
+            </select>
+          </label>
+          <label>Angle (deg)
+            <div class="row" style="gap:4px;">
+              <input type="number" id="lpAngle" value="45" min="0" max="179" step="5" style="width:62px;">
+              <button class="small" type="button" onclick="setLpAngle(45)">45</button>
+              <button class="small" type="button" onclick="setLpAngle(135)">135</button>
+              <button class="small" type="button" onclick="setLpAngle(0)">0</button>
+              <button class="small" type="button" onclick="setLpAngle(90)">90</button>
+            </div>
+          </label>
+          <label>Line Spacing (mm)<input type="number" id="lpSpacing" value="1.8" min="1.0" max="4.0" step="0.1"></label>
+          <label>Thinnest Line (mm)<input type="number" id="lpMinLine" value="0.50" min="0.40" max="1.60" step="0.05"></label>
+          <label>Smallest Gap (mm)<input type="number" id="lpMinGap" value="0.45" min="0.30" max="1.50" step="0.05"></label>
+          <label>Line Height (mm)<input type="number" id="lpLineH" value="1.0" min="0.4" max="3.0" step="0.2"></label>
+        </div>
+        <details class="adv-details" style="margin-top:4px;">
+          <summary>Wave, Frame &amp; Wall Preview Colors</summary>
+          <div class="adv-body">
+            <div class="grid2">
+              <label>Wave Height (mm)<input type="number" id="lpWaveAmp" value="1.3" min="0.2" max="6.0" step="0.1"></label>
+              <label>Wave Length (mm)<input type="number" id="lpWaveLen" value="16" min="4" max="60" step="1"></label>
+              <label>Arc Origin
+                <select id="lpArcDir">
+                  <option value="bottom">Bottom</option>
+                  <option value="top">Top</option>
+                  <option value="left">Left</option>
+                  <option value="right">Right</option>
+                  <option value="corner">Corner</option>
+                </select>
+              </label>
+              <label>Frame W / H (mm)
+                <div class="row" style="gap:4px;">
+                  <input type="number" id="lpFrameW" value="5.0" min="2" max="15" step="0.5">
+                  <input type="number" id="lpFrameH" value="1.6" min="0.8" max="4.0" step="0.2">
+                </div>
+              </label>
+              <label>Filament Color
+                <div class="row" style="gap:4px;flex-wrap:wrap;align-items:center;">
+                  <input type="color" id="lpFilHex" value="#18181b" style="width:28px;height:24px;padding:0;">
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#18181b;" onclick="setLpColor('lpFilHex','#18181b')"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#7f1d1d;" onclick="setLpColor('lpFilHex','#7f1d1d')"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#14532d;" onclick="setLpColor('lpFilHex','#14532d')"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#1e3a8a;" onclick="setLpColor('lpFilHex','#1e3a8a')"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#f8fafc;" onclick="setLpColor('lpFilHex','#f8fafc')"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#d97706;" onclick="setLpColor('lpFilHex','#d97706')"></button>
+                </div>
+              </label>
+              <label>Wall Preview
+                <div class="row" style="gap:4px;flex-wrap:wrap;align-items:center;">
+                  <input type="color" id="lpWallHex" value="#f1f5f9" style="width:28px;height:24px;padding:0;">
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#f8fafc;" onclick="setLpColor('lpWallHex','#f8fafc',false)"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#e7e0d3;" onclick="setLpColor('lpWallHex','#e7e0d3',false)"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#cbd5e1;" onclick="setLpColor('lpWallHex','#cbd5e1',false)"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#1e293b;" onclick="setLpColor('lpWallHex','#1e293b',true)"></button>
+                  <button type="button" class="small" style="width:18px;height:18px;padding:0;border-radius:50%;background:#0f172a;" onclick="setLpColor('lpWallHex','#0f172a',true)"></button>
+                </div>
+              </label>
+              <label>Brightness<input type="range" id="lpBrightness" min="-0.6" max="0.6" step="0.05" value="0"></label>
+              <label>Contrast<input type="range" id="lpContrast" min="0.5" max="2.2" step="0.05" value="1.15"></label>
+              <label>Midtones<input type="range" id="lpMidtones" min="-1.0" max="1.0" step="0.05" value="0"></label>
+            </div>
+            <label style="flex-direction:row;align-items:center;gap:6px;"><input type="checkbox" id="lpAutoContrast" checked> Auto contrast</label>
+            <label style="flex-direction:row;align-items:center;gap:6px;"><input type="checkbox" id="lpInvertWall"> Dark wall / light filament (flip shading)</label>
+          </div>
+        </details>
+      </div>
+    </div><!-- /lpControls -->
+
+    <!-- LINE ART PHOTO STAND CONTROLS -->
+    <div id="lsControls" style="display:none;flex-direction:column;gap:10px;">
+      <div class="card">
+        <div class="card-title"><span>2. Outline Extraction &amp; Cleanup</span></div>
+        <div class="grid2">
+          <label>Photo Type
+            <select id="lsInputMode">
+              <option value="people" selected>Photo of People (Minimalist)</option>
+              <option value="other">Other Photo (Pets / Objects)</option>
+              <option value="sketch">Line Drawing / Sketch</option>
+            </select>
+          </label>
+          <label>Loose Parts (Red)
+            <select id="lsLooseMode">
+              <option value="bridge" selected>Auto-Connect Bridges</option>
+              <option value="remove">Remove Loose Parts</option>
+            </select>
+          </label>
+          <label><span>Clothing / Detail (<strong id="lsDetailVal">55%</strong>)</span><input type="range" id="lsDetail" min="0" max="100" step="5" value="55"></label>
+          <label>Remove Specks (mm2)<input type="number" id="lsSpeckMm2" value="6" min="0" max="40" step="1"></label>
+        </div>
+        <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:5px;">
+          <button class="small" type="button" id="btnLsToolNone">View</button>
+          <button class="small" type="button" id="btnLsToolDraw">Draw Line</button>
+          <button class="small" type="button" id="btnLsToolErase">Erase</button>
+          <button class="small" type="button" id="btnLsUndoStroke">Undo Stroke</button>
+          <button class="small" type="button" id="btnLsClearStrokes">Clear</button>
+          <button class="small" type="button" id="btnSpin3D">Spin 3D</button>
+          <label style="flex-direction:row;align-items:center;gap:4px;font-size:11px;">Brush<input type="range" id="lsBrushSize" min="0.01" max="0.06" step="0.005" value="0.028" style="width:68px;"></label>
+        </div>
+        <div style="font-size:10.5px;color:var(--muted);margin-top:3px;">Click &amp; drag directly on the 2D preview to draw missing lines or erase background clutter. Red = loose parts.</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>3. Stand Size, Base &amp; Message</span></div>
+        <div class="grid2">
+          <label>Drawing Width (mm)<input type="number" id="lsWidthMm" value="140" min="60" max="300" step="5"></label>
+          <label>Line Width (mm)<input type="number" id="lsLineW" value="1.4" min="0.9" max="3.0" step="0.1"></label>
+          <label>Drawing Thick (mm)<input type="number" id="lsThicknessMm" value="3.0" min="1.6" max="6.0" step="0.2"></label>
+          <label>Bottom Bar (mm)<input type="number" id="lsBarH" value="6.0" min="3.0" max="12.0" step="0.5"></label>
+        </div>
+        <label style="flex-direction:row;align-items:center;gap:6px;margin-top:6px;"><input type="checkbox" id="lsMakeBase" checked> Make slotted display base</label>
+        <div class="grid2" style="margin-top:4px;">
+          <label style="grid-column:1 / -1;">Base Message<input type="text" id="lsMessage" value="We love you Mom ♥" placeholder="Leave empty for plain base"></label>
+          <label>Text Style
+            <select id="lsTextStyle">
+              <option value="engraved" selected>Engraved (-0.8 mm)</option>
+              <option value="raised">Raised (+0.8 mm, 2-Color)</option>
+              <option value="none">No Text</option>
+            </select>
+          </label>
+          <label>Font Style
+            <select id="lsFontStyle">
+              <option value="sans" selected>Clean Sans</option>
+              <option value="script">Script Italic</option>
+              <option value="bold">Bold Display</option>
+            </select>
+          </label>
+          <label>Slot Fit (mm)<input type="number" id="lsSlotFit" value="0.25" min="0.10" max="0.60" step="0.05"></label>
+          <label>Base D / H (mm)
+            <div class="row" style="gap:4px;">
+              <input type="number" id="lsBaseDepth" value="30" min="18" max="60" step="2">
+              <input type="number" id="lsBaseH" value="10" min="6" max="20" step="1">
+            </div>
+          </label>
+          <label>Drawing Color<input type="color" id="lsDrawHex" value="#18181b"></label>
+          <label>Base Color<input type="color" id="lsBaseHex", "calLayerH", "calSteps", "calStepLayers" value="#d4b483"></label>
+        </div>
+      </div>
+    </div><!-- /lsControls -->
   </div>
 
   <div class="main">
@@ -2063,6 +3492,18 @@ let state = {{
   gamma: 1.0,
   smoothness: 0.3,
   invert: false,
+  crop_zoom: 1.0, crop_pan_x: 0.0, crop_pan_y: 0.0,
+  lp_shape: "rounded", lp_ratio: "4:5", lp_width_mm: 160, lp_frame_w: 5.0, lp_frame_h: 1.6,
+  lp_line_h: 1.0, lp_hanging_loop: true, lp_style: "straight", lp_angle: 45,
+  lp_spacing: 1.8, lp_min_line: 0.50, lp_min_gap: 0.45, lp_wave_amp: 1.3, lp_wave_len: 16,
+  lp_arc_dir: "bottom", lp_auto_contrast: true, lp_brightness: 0.0, lp_contrast: 1.15,
+  lp_midtones: 0.0, lp_invert_wall: false, lp_fil_hex: "#18181b", lp_wall_hex: "#f1f5f9",
+  ls_input_mode: "people", ls_loose_mode: "bridge", ls_detail: 55, ls_speck_mm2: 6,
+  ls_width_mm: 140, ls_line_w: 1.4, ls_thickness_mm: 3.0, ls_bar_h: 6.0,
+  ls_make_base: true, ls_message: "We love you Mom ♥", ls_text_style: "engraved", ls_font_style: "sans",
+  ls_slot_fit: 0.25, ls_base_depth: 30, ls_base_h: 10, ls_draw_hex: "#18181b", ls_base_hex: "#d4b483",
+  cal_steps: 10, cal_step_layers: 2,
+  stand_strokes: [],
   filaments: JSON.parse(JSON.stringify(PRESETS.sunset_mountain.filaments))
 }};
 
@@ -2164,6 +3605,57 @@ function syncStateFromInputs() {{
   state.gamma = parseFloat(document.getElementById("gamma").value) || 1.0;
   state.smoothness = parseFloat(document.getElementById("smoothness").value) || 0.6;
   state.invert = document.getElementById("invert").checked;
+  state.crop_zoom = parseFloat(document.getElementById("cropZoom").value) || 1.0;
+  state.crop_pan_x = parseFloat(document.getElementById("cropPanX").value) || 0.0;
+  state.crop_pan_y = parseFloat(document.getElementById("cropPanY").value) || 0.0;
+  document.getElementById("cropZoomVal").textContent = Math.round(state.crop_zoom * 100) + "%";
+  state.lp_shape = document.getElementById("lpShape").value;
+  state.lp_ratio = document.getElementById("lpRatio").value;
+  state.lp_width_mm = parseFloat(document.getElementById("lpWidthMm").value) || 160;
+  state.lp_frame_w = parseFloat(document.getElementById("lpFrameW").value) || 5.0;
+  state.lp_frame_h = parseFloat(document.getElementById("lpFrameH").value) || 1.6;
+  state.lp_line_h = parseFloat(document.getElementById("lpLineH").value) || 1.0;
+  state.lp_hanging_loop = document.getElementById("lpHangingLoop").checked;
+  state.lp_style = document.getElementById("lpStyle").value;
+  state.lp_angle = parseFloat(document.getElementById("lpAngle").value) || 0;
+  state.lp_spacing = parseFloat(document.getElementById("lpSpacing").value) || 1.8;
+  state.lp_min_line = parseFloat(document.getElementById("lpMinLine").value) || 0.5;
+  state.lp_min_gap = parseFloat(document.getElementById("lpMinGap").value) || 0.45;
+  state.lp_wave_amp = parseFloat(document.getElementById("lpWaveAmp").value) || 1.3;
+  state.lp_wave_len = parseFloat(document.getElementById("lpWaveLen").value) || 16;
+  state.lp_arc_dir = document.getElementById("lpArcDir").value;
+  state.lp_auto_contrast = document.getElementById("lpAutoContrast").checked;
+  state.lp_brightness = parseFloat(document.getElementById("lpBrightness").value) || 0;
+  state.lp_contrast = parseFloat(document.getElementById("lpContrast").value) || 1.15;
+  state.lp_midtones = parseFloat(document.getElementById("lpMidtones").value) || 0;
+  state.lp_invert_wall = document.getElementById("lpInvertWall").checked;
+  state.lp_fil_hex = document.getElementById("lpFilHex").value;
+  state.lp_wall_hex = document.getElementById("lpWallHex").value;
+  state.ls_input_mode = document.getElementById("lsInputMode").value;
+  state.ls_loose_mode = document.getElementById("lsLooseMode").value;
+  state.ls_detail = parseFloat(document.getElementById("lsDetail").value) || 55;
+  document.getElementById("lsDetailVal").textContent = Math.round(state.ls_detail) + "%";
+  state.ls_speck_mm2 = parseFloat(document.getElementById("lsSpeckMm2").value) || 6;
+  state.ls_width_mm = parseFloat(document.getElementById("lsWidthMm").value) || 140;
+  state.ls_line_w = parseFloat(document.getElementById("lsLineW").value) || 1.4;
+  state.ls_thickness_mm = parseFloat(document.getElementById("lsThicknessMm").value) || 3.0;
+  state.ls_bar_h = parseFloat(document.getElementById("lsBarH").value) || 6.0;
+  state.ls_make_base = document.getElementById("lsMakeBase").checked;
+  state.ls_message = document.getElementById("lsMessage").value || "";
+  state.ls_text_style = document.getElementById("lsTextStyle").value;
+  state.ls_font_style = document.getElementById("lsFontStyle").value;
+  state.ls_slot_fit = parseFloat(document.getElementById("lsSlotFit").value) || 0.25;
+  state.ls_base_depth = parseFloat(document.getElementById("lsBaseDepth").value) || 30;
+  state.ls_base_h = parseFloat(document.getElementById("lsBaseH").value) || 10;
+  state.ls_draw_hex = document.getElementById("lsDrawHex").value;
+  state.ls_base_hex = document.getElementById("lsBaseHex").value;
+  if (state.studio_mode === "td_calibration") {{
+    state.layer_h = parseFloat(document.getElementById("calLayerH").value) || 0.08;
+    document.getElementById("layerH").value = String(state.layer_h);
+  }}
+  state.cal_steps = parseInt(document.getElementById("calSteps").value, 10) || 10;
+  state.cal_step_layers = parseInt(document.getElementById("calStepLayers").value, 10) || 2;
+  updateModePanels();
   document.getElementById("vBright").textContent = state.brightness.toFixed(2);
   document.getElementById("vCont").textContent = state.contrast.toFixed(2);
   document.getElementById("vGamma").textContent = state.gamma.toFixed(2);
@@ -2187,6 +3679,54 @@ function syncInputsFromState() {{
   document.getElementById("gamma").value = state.gamma;
   document.getElementById("smoothness").value = state.smoothness;
   document.getElementById("invert").checked = state.invert;
+  document.getElementById("cropZoom").value = state.crop_zoom;
+  document.getElementById("cropPanX").value = state.crop_pan_x;
+  document.getElementById("cropPanY").value = state.crop_pan_y;
+  document.getElementById("cropZoomVal").textContent = Math.round(state.crop_zoom * 100) + "%";
+  document.getElementById("lpShape").value = state.lp_shape;
+  document.getElementById("lpRatio").value = state.lp_ratio;
+  document.getElementById("lpWidthMm").value = state.lp_width_mm;
+  document.getElementById("lpFrameW").value = state.lp_frame_w;
+  document.getElementById("lpFrameH").value = state.lp_frame_h;
+  document.getElementById("lpLineH").value = state.lp_line_h;
+  document.getElementById("lpHangingLoop").checked = state.lp_hanging_loop;
+  document.getElementById("lpStyle").value = state.lp_style;
+  document.getElementById("lpAngle").value = state.lp_angle;
+  document.getElementById("lpSpacing").value = state.lp_spacing;
+  document.getElementById("lpMinLine").value = state.lp_min_line;
+  document.getElementById("lpMinGap").value = state.lp_min_gap;
+  document.getElementById("lpWaveAmp").value = state.lp_wave_amp;
+  document.getElementById("lpWaveLen").value = state.lp_wave_len;
+  document.getElementById("lpArcDir").value = state.lp_arc_dir;
+  document.getElementById("lpAutoContrast").checked = state.lp_auto_contrast;
+  document.getElementById("lpBrightness").value = state.lp_brightness;
+  document.getElementById("lpContrast").value = state.lp_contrast;
+  document.getElementById("lpMidtones").value = state.lp_midtones;
+  document.getElementById("lpInvertWall").checked = state.lp_invert_wall;
+  document.getElementById("lpFilHex").value = state.lp_fil_hex;
+  document.getElementById("lpWallHex").value = state.lp_wall_hex;
+  document.getElementById("lsInputMode").value = state.ls_input_mode;
+  document.getElementById("lsLooseMode").value = state.ls_loose_mode;
+  document.getElementById("lsDetail").value = state.ls_detail;
+  document.getElementById("lsDetailVal").textContent = Math.round(state.ls_detail) + "%";
+  document.getElementById("lsSpeckMm2").value = state.ls_speck_mm2;
+  document.getElementById("lsWidthMm").value = state.ls_width_mm;
+  document.getElementById("lsLineW").value = state.ls_line_w;
+  document.getElementById("lsThicknessMm").value = state.ls_thickness_mm;
+  document.getElementById("lsBarH").value = state.ls_bar_h;
+  document.getElementById("lsMakeBase").checked = state.ls_make_base;
+  document.getElementById("lsMessage").value = state.ls_message;
+  document.getElementById("lsTextStyle").value = state.ls_text_style;
+  document.getElementById("lsFontStyle").value = state.ls_font_style;
+  document.getElementById("lsSlotFit").value = state.ls_slot_fit;
+  document.getElementById("lsBaseDepth").value = state.ls_base_depth;
+  document.getElementById("lsBaseH").value = state.ls_base_h;
+  document.getElementById("lsDrawHex").value = state.ls_draw_hex;
+  document.getElementById("lsBaseHex").value = state.ls_base_hex;
+  document.getElementById("calLayerH").value = String(state.layer_h || 0.08);
+  document.getElementById("calSteps").value = state.cal_steps || 10;
+  document.getElementById("calStepLayers").value = state.cal_step_layers || 2;
+  updateModePanels();
   renderFilaments();
 }}
 
@@ -2220,11 +3760,10 @@ function draw3D() {{
   canvas.height = Math.floor(rect.height * dpr);
   const ctx = canvas.getContext("2d");
   ctx.scale(dpr, dpr);
-  ctx.fillStyle = "#0a0c10";
+  const p3 = (lastResult && lastResult.preview_3d) ? lastResult.preview_3d : null;
+  ctx.fillStyle = (p3 && p3.light_bg) ? "#eef2f6" : "#0a0c10";
   ctx.fillRect(0, 0, rect.width, rect.height);
-
-  if (!lastResult || !lastResult.preview_3d) return;
-  const p3 = lastResult.preview_3d;
+  if (!p3) return;
   const scale = (Math.min(rect.width, rect.height) * 0.78 / Math.max(p3.w, p3.h, 60)) * cam.zoom;
   const cx = rect.width * 0.5;
   const cy = rect.height * 0.54;
@@ -2235,7 +3774,7 @@ function draw3D() {{
   function proj(x, y, z) {{
     const rx = x * cyaw - y * syaw;
     const ry = x * syaw + y * cyaw;
-    const py = ry * cp - z * sp;
+    const py = ry * cp + z * sp;
     const pz = ry * sp + z * cp;
     return [cx + rx * scale, cy - py * scale, pz];
   }}
@@ -2309,6 +3848,9 @@ function draw3D() {{
         ctx.lineTo(px[i01], py[i01]);
         ctx.closePath();
         ctx.fill();
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
       }}
     }}
     return;
@@ -2387,6 +3929,10 @@ function handleHostResponse(raw) {{
     triggerDownload(data.b64_3mf, data.filename || "filament_painting.3mf", "application/vnd.ms-package.3dmanufacturing-3dmodel+xml");
   }} else if (data.download_format === "stl" && data.b64_stl) {{
     triggerDownload(data.b64_stl, (data.filename || "filament_painting.3mf").replace(".3mf", ".stl"), "application/octet-stream");
+  }} else if (data.download_format === "base_stl" && data.b64_base_stl) {{
+    triggerDownload(data.b64_base_stl, (data.filename || "line_art_stand.3mf").replace(".3mf", "_base.stl"), "application/octet-stream");
+  }} else if (data.download_format === "svg" && data.b64_svg) {{
+    triggerDownload(data.b64_svg, (data.filename || "line_art.3mf").replace(".3mf", ".svg"), "image/svg+xml");
   }}
 }}
 
@@ -2564,6 +4110,226 @@ document.getElementById("btnResetCam").onclick = () => {{
 }};
 window.addEventListener("resize", draw3D);
 
+
+// --- v1.2.0 Mode Panels, Undo/Redo, localStorage & Interactive Stand Editor ---
+const STORAGE_KEY = "sevenlabs_fp_studio_v120";
+const undoStack = [];
+const redoStack = [];
+let suppressHistory = false;
+let lsBrushTool = "none"; // none | draw | erase
+let activeStroke = null;
+
+function updateModePanels() {{
+  const m = state.studio_mode;
+  const artCard = document.getElementById("artworkCard");
+  if (artCard) artCard.style.display = (m === "td_calibration") ? "none" : "flex";
+  const tdCard = document.getElementById("tdCalControls");
+  if (tdCard) tdCard.style.display = (m === "td_calibration") ? "flex" : "none";
+  document.getElementById("fpControls").style.display = (m === "painting") ? "flex" : "none";
+  document.getElementById("fpMapRow").style.display = (m === "painting") ? "grid" : "none";
+  document.getElementById("lpControls").style.display = (m === "line_portrait") ? "flex" : "none";
+  document.getElementById("lsControls").style.display = (m === "line_stand") ? "flex" : "none";
+  document.getElementById("btnExportSVG").style.display = (m === "line_portrait" || m === "line_stand") ? "" : "none";
+  document.getElementById("btnExportPNG").style.display = (m === "line_portrait" || m === "line_stand") ? "" : "none";
+  document.getElementById("btnExportBaseSTL").style.display = (m === "line_stand" && state.ls_make_base) ? "" : "none";
+  const holdBtn = document.getElementById("btnHoldOrig");
+  if (holdBtn) holdBtn.style.display = (m === "td_calibration") ? "none" : "";
+  const titles = {{
+    painting: "Live Beer-Lambert TD Optical Simulation",
+    line_portrait: "Wall Preview (1-Color Line Portrait)",
+    line_stand: "Interactive Outline Editor (Click & Drag to Draw / Erase)",
+    td_calibration: "TD Calibration Card Guide (2D Optical Step Reference)",
+  }};
+  const tEl = document.getElementById("t_vp_sim");
+  if (tEl && titles[m]) tEl.textContent = titles[m];
+  const simEl = document.getElementById("simImg");
+  if (simEl) simEl.style.opacity = "1";
+  if (m === "line_portrait") {{ cam.yaw = 0.0; cam.pitch = 0.14; }}
+  else if (m === "td_calibration") {{ cam.yaw = -0.32; cam.pitch = 0.58; }}
+}}
+
+function snapshotState() {{
+  const copy = Object.assign({{}}, state);
+  delete copy.upload_rgba;
+  return JSON.stringify(copy);
+}}
+
+function pushHistory() {{
+  if (suppressHistory) return;
+  const snap = snapshotState();
+  if (undoStack.length && undoStack[undoStack.length - 1] === snap) return;
+  undoStack.push(snap);
+  if (undoStack.length > 30) undoStack.shift();
+  redoStack.length = 0;
+  try {{ localStorage.setItem(STORAGE_KEY, snap); }} catch (_e) {{}}
+}}
+
+function restoreSnap(snap) {{
+  try {{
+    const keepUpload = state.upload_rgba;
+    Object.assign(state, JSON.parse(snap));
+    state.upload_rgba = keepUpload;
+    suppressHistory = true;
+    syncInputsFromState();
+    suppressHistory = false;
+    schedulePreview();
+  }} catch (_e) {{}}
+}}
+
+try {{
+  const saved = localStorage.getItem(STORAGE_KEY);
+  if (saved) {{
+    const parsed = JSON.parse(saved);
+    delete parsed.upload_rgba;
+    Object.assign(state, parsed);
+    syncInputsFromState();
+  }}
+}} catch (_e) {{}}
+
+
+window.setLpColor = (id, hx, autoInvertWall) => {{
+  document.getElementById(id).value = hx;
+  if (typeof autoInvertWall === "boolean") {{
+    document.getElementById("lpInvertWall").checked = autoInvertWall;
+  }}
+  pushHistory();
+  schedulePreview();
+}};
+
+document.getElementById("btnExportPNG").onclick = () => {{
+  if (!lastResult || !lastResult.sim_png) return;
+  const a = document.createElement("a");
+  a.href = lastResult.sim_png;
+  a.download = (lastResult.filename || "preview.3mf").replace(".3mf", ".png");
+  document.body.appendChild(a); a.click(); a.remove();
+}};
+
+let spinTimer = null;
+document.getElementById("btnSpin3D").onclick = () => {{
+  if (spinTimer) {{
+    clearInterval(spinTimer); spinTimer = null;
+    document.getElementById("btnSpin3D").classList.remove("primary");
+  }} else {{
+    document.getElementById("btnSpin3D").classList.add("primary");
+    spinTimer = setInterval(() => {{ cam.yaw += 0.04; draw3D(); }}, 40);
+  }}
+}};
+
+window.setLpAngle = (a) => {{
+  document.getElementById("lpAngle").value = String(a);
+  schedulePreview();
+}};
+
+document.getElementById("lpPrinterFit").onchange = (e) => {{
+  const maxW = parseFloat(e.target.value);
+  if (!maxW) return;
+  const ratioMap = {{"1:1":1.0,"4:5":0.8,"3:4":0.75,"2:3":0.6667,"5:4":1.25,"4:3":1.3333,"3:2":1.5}};
+  const r = ratioMap[document.getElementById("lpRatio").value] || 0.8;
+  const w = r < 1.0 ? Math.round(maxW * r) : maxW;
+  document.getElementById("lpWidthMm").value = String(w);
+  schedulePreview();
+}};
+
+[
+  "cropZoom", "cropPanX", "cropPanY",
+  "lpShape", "lpRatio", "lpWidthMm", "lpFrameW", "lpFrameH", "lpLineH", "lpHangingLoop",
+  "lpStyle", "lpAngle", "lpSpacing", "lpMinLine", "lpMinGap", "lpWaveAmp", "lpWaveLen",
+  "lpArcDir", "lpAutoContrast", "lpBrightness", "lpContrast", "lpMidtones", "lpInvertWall", "lpFilHex", "lpWallHex",
+  "lsInputMode", "lsLooseMode", "lsDetail", "lsSpeckMm2", "lsWidthMm", "lsLineW", "lsThicknessMm", "lsBarH",
+  "lsMakeBase", "lsMessage", "lsTextStyle", "lsFontStyle", "lsSlotFit", "lsBaseDepth", "lsBaseH", "lsDrawHex", "lsBaseHex"
+].forEach(id => {{
+  const el = document.getElementById(id);
+  if (el) el.addEventListener("input", () => {{ pushHistory(); schedulePreview(); }});
+}});
+
+document.getElementById("btnUndo").onclick = () => {{
+  if (undoStack.length < 2) return;
+  redoStack.push(undoStack.pop());
+  restoreSnap(undoStack[undoStack.length - 1]);
+}};
+document.getElementById("btnRedo").onclick = () => {{
+  if (!redoStack.length) return;
+  const next = redoStack.pop();
+  undoStack.push(next);
+  restoreSnap(next);
+}};
+window.addEventListener("keydown", (e) => {{
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {{
+    e.preventDefault();
+    if (e.shiftKey) document.getElementById("btnRedo").click();
+    else document.getElementById("btnUndo").click();
+  }} else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {{
+    e.preventDefault();
+    document.getElementById("btnRedo").click();
+  }}
+}});
+
+document.getElementById("btnExportSVG").onclick = () => {{
+  syncStateFromInputs();
+  document.getElementById("statusMsg").textContent = "Building laser/Cricut SVG...";
+  sendHost({{ action: "export_svg", params: state }});
+}};
+document.getElementById("btnExportBaseSTL").onclick = () => {{
+  syncStateFromInputs();
+  document.getElementById("statusMsg").textContent = "Building Slotted Base STL...";
+  sendHost({{ action: "export_base_stl", params: state }});
+}};
+
+// Interactive Draw / Erase strokes on simImg for Line Art Stand
+function setLsTool(t) {{
+  lsBrushTool = t;
+  ["btnLsToolNone", "btnLsToolDraw", "btnLsToolErase"].forEach(id => {{
+    document.getElementById(id).classList.remove("primary");
+  }});
+  const activeId = t === "draw" ? "btnLsToolDraw" : (t === "erase" ? "btnLsToolErase" : "btnLsToolNone");
+  document.getElementById(activeId).classList.add("primary");
+  document.getElementById("simImg").style.cursor = (t === "none") ? "default" : "crosshair";
+}}
+document.getElementById("btnLsToolNone").onclick = () => setLsTool("none");
+document.getElementById("btnLsToolDraw").onclick = () => setLsTool("draw");
+document.getElementById("btnLsToolErase").onclick = () => setLsTool("erase");
+document.getElementById("btnLsUndoStroke").onclick = () => {{
+  if (state.stand_strokes && state.stand_strokes.length) {{
+    state.stand_strokes.pop();
+    pushHistory();
+    schedulePreview();
+  }}
+}};
+document.getElementById("btnLsClearStrokes").onclick = () => {{
+  state.stand_strokes = [];
+  pushHistory();
+  schedulePreview();
+}};
+setLsTool("none");
+
+const simImgEl = document.getElementById("simImg");
+simImgEl.setAttribute("draggable", "false");
+simImgEl.addEventListener("mousedown", (e) => {{
+  if (state.studio_mode !== "line_stand" || lsBrushTool === "none") return;
+  const r = simImgEl.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+  const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+  activeStroke = {{ tool: lsBrushTool, r_norm: parseFloat(document.getElementById("lsBrushSize").value) || 0.028, pts: [[nx, ny]] }};
+}});
+window.addEventListener("mousemove", (e) => {{
+  if (!activeStroke) return;
+  const r = simImgEl.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
+  const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+  const last = activeStroke.pts[activeStroke.pts.length - 1];
+  if (Math.hypot(nx - last[0], ny - last[1]) > 0.01) activeStroke.pts.push([nx, ny]);
+}});
+window.addEventListener("mouseup", () => {{
+  if (!activeStroke) return;
+  if (activeStroke.pts.length >= 2) {{
+    state.stand_strokes.push(activeStroke);
+    pushHistory();
+    schedulePreview();
+  }}
+  activeStroke = null;
+}});
+pushHistory();
+
 // Initial render
 setTimeout(schedulePreview, 120);
 </script>
@@ -2604,9 +4370,10 @@ def _dispatch_message(raw: Any, post_fn: Any) -> Dict[str, Any]:
         elif action == "auto_optimize":
             fils = _ENGINE.auto_optimize_swaps(params)
             res = {"ok": True, "action": "auto_optimize", "filaments": fils}
-        elif action in ("export_3mf", "export_stl"):
+        elif action in ("export_3mf", "export_stl", "export_svg", "export_base_stl"):
             res = _ENGINE.generate_painting(params, for_export=True)
-            res["download_format"] = "3mf" if action == "export_3mf" else "stl"
+            fmt_map = {"export_3mf": "3mf", "export_stl": "stl", "export_svg": "svg", "export_base_stl": "base_stl"}
+            res["download_format"] = fmt_map[action]
             res["status_note"] = (
                 f"Exported watertight {res['download_format'].upper()} "
                 f"({res['triangles']:,} tris, {res['open_edges']} open edges)!"
@@ -2760,7 +4527,22 @@ def _run_self_tests() -> None:
     assert len(opt_fils) == 5 and opt_fils[0]["swap_layer"] == 1
     assert all(opt_fils[i]["swap_layer"] > opt_fils[i - 1]["swap_layer"] for i in range(1, len(opt_fils)))
     print(f"PASS auto_optimize_swaps        -> swaps={[f['swap_layer'] for f in opt_fils]}")
-    print("ALL 7 FILAMENT PAINTING STUDIO v1.1.0 TESTS PASSED (0 OPEN EDGES, JSON-SAFE 3D)!")
+    # v1.2.0 Tests: Line Portrait (straight, wavy, zigzag, arcs, crosshatch) + Line Art Stand (engraved, raised)
+    for lp_style in ("straight", "wavy", "zigzag", "arcs", "crosshatch"):
+        r_lp = eng.generate_painting({"studio_mode": "line_portrait", "demo_art": "portrait_study", "lp_style": lp_style, "lp_shape": "rounded", "lp_width_mm": 140, "lp_spacing": 2.0}, for_export=True)
+        assert r_lp.get("ok") and r_lp["open_edges"] == 0 and r_lp["triangles"] > 200
+        assert len(r_lp.get("b64_3mf", "")) > 400 and len(r_lp.get("b64_svg", "")) > 200
+        json.dumps(r_lp["preview_3d"])
+        print(f"PASS line_portrait_{lp_style:12s} -> tris={r_lp['triangles']:6d} | oe={r_lp['open_edges']} | {r_lp['elapsed_ms']:5.1f} ms")
+
+    for ls_ts in ("engraved", "raised"):
+        r_ls = eng.generate_painting({"studio_mode": "line_stand", "demo_art": "portrait_study", "ls_input_mode": "people", "ls_text_style": ls_ts, "ls_message": "We Love You"}, for_export=True)
+        assert r_ls.get("ok") and r_ls["open_edges"] == 0 and r_ls["triangles"] > 200
+        assert len(r_ls.get("b64_3mf", "")) > 400 and len(r_ls.get("b64_base_stl", "")) > 200 and len(r_ls.get("b64_svg", "")) > 200
+        json.dumps(r_ls["preview_3d"])
+        print(f"PASS line_stand_{ls_ts:15s} -> tris={r_ls['triangles']:6d} | oe={r_ls['open_edges']} | {r_ls['elapsed_ms']:5.1f} ms")
+
+    print("ALL 14 FILAMENT PAINTING STUDIO v1.2.0 TESTS PASSED (0 OPEN EDGES, JSON-SAFE 3D)!")
 
 
 if __name__ == "__main__":
