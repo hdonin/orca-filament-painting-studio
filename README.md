@@ -1,28 +1,41 @@
-# Orca Filament Painting Studio v1.2.0
+# Orca Filament Painting Studio
 
-Turn any photo, illustration, or PNG cutout into a HueForge-style 3D filament painting directly inside **OrcaSlicer 2.5+** — 100% offline.
+Turn any photo, sketch, or AI-generated artwork into HueForge-style 3D filament paintings, 1-color line portraits, and minimalist standing photo gifts directly inside **OrcaSlicer 2.5+** — featuring a Beer-Lambert Transmission Distance (TD) optical engine, **AI Photo Restyle (Img2Img)**, and a **6-provider Multi-AI Art Studio**.
 
-## Features
-- **Optical TD Blending Simulation:** Beer-Lambert / Kubelka-Munk Transmission Distance color blending with interactive live 2D and 3D preview.
-- **HSV Auto-Match & Swap Optimizer:** Automatically chooses optimal filament stacks and swap layers for crisp color transitions.
-- **Watertight Zero-Prime-Tower `.3MF` Export:** Exports single-mesh `.3MF` files with embedded swap layers, `100%` infill settings, and live OrcaSlicer printer/process/filament preset sync.
-- **TD Calibration Strip:** Built-in calibration strip generator to benchmark your own filaments.
-- **UX 2.0 Quick Mode & Adaptive Theme:** Clean workflow with automatic Light/Dark theme adaptation and 7-language localization.
+![Orca Filament Painting Studio v1.3.0 — Hero](img/banner1.png)
 
-## Repository
-- GitHub: https://github.com/hdonin/orca-filament-painting-studio
-- Author: **SevenLabs 3D** (`@sevenlabs3d`)
+## Key Features
 
-## License
-MIT License
+### 3-in-1 Studio Modes
+- **Filament Painting (TD):** Realistic Beer-Lambert / Kubelka-Munk Transmission Distance color-blending simulation, HSV Auto-Match, Smart Swap Optimizer, built-in TD Calibration Strip generator, frames, shapes, magnet recesses, and zero-prime-tower `.3MF` export.
+- **Line Portrait (1-Color Wall Art):** Single-filament flat wall art (no AMS needed) with 5 modulated line styles (*Straight*, *Wavy*, *Zigzag*, *Arcs*, *Crosshatch*), 5 frame shapes, optional hanging loop, printer bed auto-fit, and `3MF` / `STL` / `SVG` export.
+- **Line Art Stand (Standing Gift):** Minimalist standing outline portraits with a slotted display base and custom engraved or raised message, automatic bridging for loose floating parts, interactive 2D Draw & Erase cleanup, and multi-part `3MF` / `Drawing STL` / `Base STL` / `SVG` export.
+
+![Before vs After AI Photo Restyle](img/banner2.png)
+
+### AI Photo Restyle (Img2Img) & Multi-AI Art Studio
+Clean up cluttered backgrounds in real photos or generate original 3D-print-ready artwork right inside OrcaSlicer:
+- **Cloudflare Workers AI (Free Tier — Recommended):** 10,000 free neurons/day with no credit card required. Uses `@cf/black-forest-labs/flux-1-schnell` for Text-to-Image and `@cf/black-forest-labs/flux-2-klein-4b` for Img2Img Photo Restyle.
+- **Local Ollama (100% Private & Offline):** Run `ollama pull x/flux2-klein:4b` locally on your own GPU for both Text-to-Image and Img2Img Photo Restyle.
+- **Also Supported:** Google Gemini, OpenAI (`gpt-image-1`), Pollinations.ai, and Hugging Face.
+
+![3-in-1 Studio Modes & AI Providers](img/banner3.png)
+
+## Quick Setup (Free Cloudflare Workers AI)
+1. Open **OrcaSlicer → Plugins → Orca Filament Painting Studio → Configuration**.
+2. Create a free Cloudflare account, copy your **Account ID** and a **Workers AI API Token**.
+3. Paste them into the Cloudflare fields and click **Save**.
+4. Optionally enable **Auto-Save AI Art** and choose a **Custom Export Folder**.
+
+![Live Watertight Export in OrcaSlicer](img/banner4.png)
+
+## Technical Notes
+- **PEP 723 Dependencies:** `numpy`, `shapely`, `contourpy` (Python `>= 3.12`).
+- **Printer-Preserving `.3MF`:** Keeps your active OrcaSlicer printer, plate, and process profiles intact while mapping multi-part extruders cleanly (`0 open edges`).
+- **7 Languages:** English, Português, Español, Deutsch, Français, 中文, and 日本語.
 
 *Independent plugin by SevenLabs 3D — not affiliated with or endorsed by HueForge. HueForge is a trademark of its respective owner.*
 
-### New in v1.2.0 — 3-in-1 Photo & Art Studio
-- **Line Portrait (1-Color Wall Art):** Print photo-realistic wall art flat in a single filament (no AMS needed) using 5 modulated line styles (*Straight*, *Wavy*, *Zigzag*, *Arcs*, *Crosshatch*), 5 frame shapes (*Rectangle*, *Rounded*, *Circle*, *Arch*, *Heart*) with optional 5 mm hanging loop, printer bed auto-fit, and **3MF / STL / SVG** export (ready for laser cutters and Cricut/Silhouette).
-- **Line Art Stand (Standing Gift):** Turn portraits, pets, or sketches into minimalist standing outline art with a matching slotted base and custom **Engraved** or **Raised** message. Includes 100% offline contour extraction, automatic bridging for loose floating pieces, interactive **Draw & Erase** cleanup directly on the preview, and **multi-part 3MF / Drawing STL / Base STL / SVG** export.
-- **Framing, Undo/Redo & Auto-Save:** Zoom and pan photos inside the studio, step back with `Ctrl+Z` / `Ctrl+Y`, and keep your last settings automatically saved.
-
 ## Support
 
-Free & open-source (MIT) — if this plugin saved you time, you can support future updates on [Ko-fi](https://ko-fi.com/sevenlabs3d) ☕
+Free & open-source under the MIT License. If this plugin helps your 3D printing workflow, you can [Support SevenLabs 3D on Ko-fi](https://ko-fi.com/sevenlabs3d).

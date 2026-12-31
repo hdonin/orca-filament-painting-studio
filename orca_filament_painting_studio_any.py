@@ -3,13 +3,13 @@
 # dependencies = ["numpy", "shapely", "contourpy"]
 # [tool.orcaslicer.plugin]
 # name = "Orca Filament Painting Studio"
-# description = "100% offline 3-in-1 3D Photo & Art Studio for OrcaSlicer 2.5+: Beer-Lambert TD Filament Painting (2-8 colors, AMS/Layer Swaps), Single-Color Line Portrait Wall Art (5 line styles, 5 frames, 3MF/STL/SVG), and Line Art Photo Stand (faceless/outline standing gift + slotted base with engraved/raised message + Draw/Erase cleanup)."
+# description = "3-in-1 3D Photo & Multi-AI Art Studio for OrcaSlicer 2.5+: Built-in AI Art Studio + AI Photo Restyle (Img2Img via Cloudflare, Local Ollama, Gemini & OpenAI), Beer-Lambert TD Filament Painting, Single-Color Line Portrait Wall Art, and Line Art Photo Stand."
 # author = "sevenlabs3d"
-# version = "1.2.0"
+# version = "1.3.0"
 # ///
 # -*- coding: utf-8 -*-
 """
-Orca Filament Painting Studio v1.2.0
+Orca Filament Painting Studio v1.3.0
 100% Offline TD-Based Color-Blending Relief & Filament Painting Studio for OrcaSlicer 2.5+
 Author: SevenLabs 3D (@sevenlabs3d)
 License: MIT
@@ -27,6 +27,13 @@ import time
 import copy  # noqa: F401 (preload for audit-hook-free runtime)
 import encodings.cp437  # noqa: F401 (preload for audit-hook-free ZIP/3MF)
 import xml.etree.ElementTree  # noqa: F401 (preload for audit-hook-free XML)
+import os
+import pathlib
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,7 +47,7 @@ except Exception:
 
 PLUGIN_ID = "orca_filament_painting_studio"
 PLUGIN_NAME = "Orca Filament Painting Studio"
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.3.0"
 PLUGIN_AUTHOR = "SevenLabs 3D (@sevenlabs3d)"
 
 # ---------------------------------------------------------------------------
@@ -3049,6 +3056,27 @@ button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35);
   details.adv-details > summary::after {{ content: "+"; font-size: 14px; opacity: 0.8; }}
   details.adv-details[open] > summary::after {{ content: "-"; }}
   details.adv-details .adv-body {{ margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }}
+
+.src-tabs {{ display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px; }}
+.src-tab {{ padding:7px 8px; border-radius:8px; border:1px solid var(--border); background:var(--panel2, #161b26); color:var(--muted); font-size:11.5px; font-weight:700; cursor:pointer; text-align:center; transition:all .15s; }}
+.src-tab.active {{ background:rgba(6,182,212,0.16); color:#38bdf8; border-color:#06b6d4; }}
+.src-pane {{ display:none; flex-direction:column; gap:7px; }}
+.src-pane.active {{ display:flex; }}
+.ai-bar {{ display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:11px; color:#38bdf8; background:rgba(6,182,212,0.08); border:1px solid rgba(6,182,212,0.25); border-radius:7px; padding:5px 8px; }}
+.ai-gen-btn {{ width:100%; padding:9px 10px; border-radius:8px; border:none; font-weight:700; font-size:12px; color:#fff; cursor:pointer; background:linear-gradient(90deg, #06b6d4, #8b5cf6); }}
+.ai-gen-btn:disabled {{ opacity:.55; cursor:wait; }}
+.ai-status {{ font-size:11px; padding:5px 8px; border-radius:6px; display:none; line-height:1.35; }}
+.ai-status.ok {{ display:block; background:rgba(34,197,94,0.12); border:1px solid rgba(34,197,94,0.35); color:#4ade80; }}
+.ai-status.err {{ display:block; background:rgba(239,68,68,0.12); border:1px solid rgba(239,68,68,0.35); color:#f87171; }}
+.ai-status.busy {{ display:block; background:rgba(6,182,212,0.12); border:1px solid rgba(6,182,212,0.35); color:#38bdf8; }}
+.ai-full-wrap summary {{ font-size:11px; color:#38bdf8; cursor:pointer; user-select:none; padding:2px 0; }}
+.ai-full-wrap textarea {{ width:100%; min-height:66px; margin-top:5px; padding:6px 8px; border-radius:7px; border:1px solid var(--border); background:var(--panel2, #0b0f17); color:var(--text); font:11px/1.35 ui-monospace,SFMono-Regular,Consolas,monospace; resize:vertical; }}
+.art-tools {{ display:flex; gap:5px; align-items:center; }}
+.btn-danger-sm {{ border-color:rgba(239,68,68,0.45) !important; color:#f87171 !important; }}
+.restyle-box {{ display:none; border:1px solid rgba(139,92,246,0.38); background:rgba(139,92,246,0.07); border-radius:9px; padding:8px; margin-top:4px; }}
+.restyle-box.visible {{ display:block; }}
+.restyle-box summary {{ font-size:11.5px; font-weight:700; color:#c4b5fd; cursor:pointer; user-select:none; display:flex; justify-content:space-between; align-items:center; }}
+.restyle-inner {{ display:flex; flex-direction:column; gap:6px; margin-top:7px; }}
 </style>
 </head>
 <body>
@@ -3088,19 +3116,103 @@ button.danger {{ color: var(--danger-fg); border-color: rgba(239, 68, 68, 0.35);
   <div class="sidebar">
     <!-- 1. Artwork & Presets -->
     <div class="card" id="artworkCard">
-      <div class="card-title"><span id="t_art">1. Artwork & 1-Click Presets</span></div>
-      <div class="row">
-        <select id="presetSel">
-          <option value="sunset_mountain">Preset: Sunset Peaks (5-Color Warm)</option>
-          <option value="cyber_wolf">Preset: Cyber Neon Wolf (4-Color Cool)</option>
-          <option value="great_wave">Preset: Indigo Wave (4-Color Classic)</option>
-          <option value="portrait_sepia">Preset: Chiaroscuro Portrait (Sepia)</option>
-          <option value="color_pop_red">Preset: Noir Red Pop (Accent)</option>
-        </select>
-        <button class="small" id="btnApplyPreset">Load</button>
+      <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+        <span id="t_art">1. Artwork & AI Art Studio</span>
+        <div class="art-tools">
+          <button class="small" id="btnSaveAiPng" style="display:none;" title="Download generated/restyled AI artwork as PNG">PNG</button>
+          <button class="small btn-danger-sm" id="btnClearArt" style="display:none;" title="Remove loaded image">Clear</button>
+        </div>
       </div>
-      <div class="dropzone" id="dropzone">Click or drop PNG / JPG / WEBP image here</div>
-      <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" style="display:none;">
+
+      <div class="src-tabs">
+        <button type="button" class="src-tab active" id="tabUpload">Upload / Presets</button>
+        <button type="button" class="src-tab" id="tabAiStudio">AI Art Studio</button>
+      </div>
+
+      <div class="src-pane active" id="paneUpload">
+        <div class="row">
+          <select id="presetSel">
+            <option value="sunset_mountain">Preset: Sunset Peaks (5-Color Warm)</option>
+            <option value="cyber_wolf">Preset: Cyber Neon Wolf (4-Color Cool)</option>
+            <option value="great_wave">Preset: Indigo Wave (4-Color Classic)</option>
+            <option value="portrait_sepia">Preset: Chiaroscuro Portrait (Sepia)</option>
+            <option value="color_pop_red">Preset: Noir Red Pop (Accent)</option>
+          </select>
+          <button class="small" id="btnApplyPreset">Load</button>
+        </div>
+        <div class="dropzone" id="dropzone">Click or drop PNG / JPG / WEBP image here</div>
+        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" style="display:none;">
+
+        <details class="restyle-box" id="restyleBox">
+          <summary><span id="t_restyle_title">AI Photo Restyle (Optimize Photo for 3D)</span></summary>
+          <div class="restyle-inner">
+            <div class="ai-bar" style="border-color:rgba(139,92,246,0.35);background:rgba(139,92,246,0.10);color:#c4b5fd;">
+              <span id="restyleProvLabel">Cloudflare FLUX.2 Klein 4B (Free)</span>
+              <span style="opacity:.8;font-size:10px;">Img2Img</span>
+            </div>
+            <label>Optimize Photo For
+              <select id="restylePresetSel">
+                <option value="fp_relief">Filament Painting: 4-Tone High-Contrast Relief</option>
+                <option value="fp_color_pop">Filament Painting: Noir + Single Color Pop</option>
+                <option value="lp_bw">Line Portrait: Clean Studio B&amp;W Chiaroscuro</option>
+                <option value="ls_ink">Line Art Stand: Minimalist Faceless Ink Lines</option>
+                <option value="custom_restyle">Custom Photo Instruction (Freeform)</option>
+              </select>
+            </label>
+            <label><span>Transform Strength <strong id="restyleStrengthVal">58%</strong></span>
+              <input type="range" id="restyleStrength" min="0.35" max="0.85" step="0.03" value="0.58">
+            </label>
+            <details class="ai-full-wrap" id="restylePromptDetails">
+              <summary id="t_restyle_edit">Edit Photo Restyle Prompt</summary>
+              <textarea id="restyleFullPrompt" placeholder="Instruction applied to your uploaded photo..."></textarea>
+            </details>
+            <div class="row" style="gap:6px;">
+              <button type="button" class="ai-gen-btn" id="btnRestylePhoto" style="flex:1;">Optimize Photo with AI</button>
+              <button type="button" class="small" id="btnRestoreOrig" style="display:none;" title="Switch back to original uploaded photo">Original</button>
+              <button type="button" class="small" id="btnCopyRestylePrompt" title="Copy calibrated photo prompt">Copy</button>
+            </div>
+            <div id="restyleStatusBox" class="ai-status"></div>
+          </div>
+        </details>
+      </div>
+
+      <div class="src-pane" id="paneAiStudio">
+        <div class="ai-bar">
+          <span id="aiProvLabel">Cloudflare AI · flux-1-schnell</span>
+          <span style="opacity:.8;font-size:10px;">Plugins &rarr; Configuration</span>
+        </div>
+        <label>3D-Print AI Preset
+          <select id="aiPresetSel">
+            <option value="fp_hueforge_landscape">Filament Painting: Dramatic Landscape (4-Tone)</option>
+            <option value="fp_cyber_neon">Filament Painting: Cyber / Neon Portrait</option>
+            <option value="fp_color_pop">Filament Painting: Noir + Single Color Pop</option>
+            <option value="fp_stained_glass">Filament Painting: Stained Glass Mosaic</option>
+            <option value="fp_ukiyoe_wave">Filament Painting: Japanese Woodblock</option>
+            <option value="lp_line_portrait">Line Portrait: High-Contrast B&amp;W Portrait</option>
+            <option value="ls_faceless_stand">Line Art Stand: Minimalist Ink Drawing</option>
+            <option value="custom">Custom Prompt (Freeform)</option>
+          </select>
+        </label>
+        <label>AI Contrast / Style
+          <select id="aiStyleSel">
+            <option value="td_relief">4-Color TD Relief (High Contrast)</option>
+            <option value="color_pop">Noir + 1-Color Accent Pop</option>
+            <option value="bw_line">B&amp;W Line Art / Portrait</option>
+          </select>
+        </label>
+        <label>Subject / Theme
+          <input type="text" id="aiSubject" placeholder="e.g. lone samurai under red moon, cyberpunk wolf, lighthouse storm">
+        </label>
+        <details class="ai-full-wrap" id="aiPromptDetails">
+          <summary id="t_ai_edit_prompt">Edit Full Prompt (Pre-configured for 3D Print)</summary>
+          <textarea id="aiFullPrompt" placeholder="Full prompt sent to the AI model..."></textarea>
+        </details>
+        <div class="row" style="gap:6px;">
+          <button type="button" class="ai-gen-btn" id="btnGenAiArt" style="flex:1;">Generate 3D-Ready Art</button>
+          <button type="button" class="small" id="btnCopyAiPrompt" title="Copy full prompt">Copy</button>
+        </div>
+        <div id="aiStatusBox" class="ai-status"></div>
+      </div>
       <div class="grid2" style="margin-top:4px;">
         <label><span>Zoom <strong id="cropZoomVal">100%</strong></span><input type="range" id="cropZoom" min="0.7" max="2.8" step="0.05" value="1.0"></label>
         <label>Pan X / Y
@@ -3463,13 +3575,13 @@ const PRESETS = {presets_json};
 const FIL_LIB = {lib_json};
 
 const I18N = {{
-  en: {{ art: "1. Artwork & 1-Click Presets", stack: "2. Filament TD Stack (Bottom to Top)", geom: "3. Slicer & Relief Geometry", tone: "4. Tone & Printability Smoothing", sim: "Live Beer-Lambert TD Optical Simulation", v3d: "Interactive 3D Relief Viewport (Drag to Orbit, Scroll to Zoom)" }},
-  pt: {{ art: "1. Arte & Presets de 1 Clique", stack: "2. Pilha de Filamentos TD (Base ao Topo)", geom: "3. Fatiamento & Geometria do Relevo", tone: "4. Tons & Suavizacao de Impressao", sim: "Simulacao Optica TD Beer-Lambert ao Vivo", v3d: "Viewport 3D Interativo (Arraste para Girar, Scroll para Zoom)" }},
-  es: {{ art: "1. Arte y Presets de 1 Clic", stack: "2. Pila de Filamentos TD (Base a Tope)", geom: "3. Laminado y Geometria del Relieve", tone: "4. Tonos y Suavizado de Impresion", sim: "Simulacion Optica TD Beer-Lambert en Vivo", v3d: "Visor 3D Interactivo (Arrastra para Orbitar, Scroll para Zoom)" }},
-  de: {{ art: "1. Motiv & 1-Klick-Presets", stack: "2. Filament-TD-Stapel (Unten nach Oben)", geom: "3. Slicer- & Relief-Geometrie", tone: "4. Tonwerte & Druckglaettung", sim: "Live Beer-Lambert TD-Optiksimulation", v3d: "Interaktive 3D-Vorschau (Ziehen zum Drehen, Scrollen zum Zoomen)" }},
-  fr: {{ art: "1. Image & Presets 1-Clic", stack: "2. Pile de Filaments TD (Bas vers Haut)", geom: "3. Tranchage & Geometrie du Relief", tone: "4. Tons & Lissage d'Impression", sim: "Simulation Optique TD Beer-Lambert en Direct", v3d: "Vue 3D Interactive (Glisser pour Pivoter, Molette pour Zoomer)" }},
-  zh: {{ art: "1. Tuxiang yu Yijian Yushe", stack: "2. Haocai TD Duiedie (Di zhi Ding)", geom: "3. Qiepian yu Fudiao Jihe", tone: "4. Sediao yu Dayin Pinghua", sim: "Shishi Beer-Lambert TD Guangxue Moni", v3d: "Jiaohushi 3D Shitu (Tuodong Xuanzhuan, Gunlun Suofang)" }},
-  ja: {{ art: "1. Ato & 1-Kurikku Purisetto", stack: "2. Firamento TD Sutakku (Shita kara Ue)", geom: "3. Suraisa & Ririfu Keijo", tone: "4. Ton & Insatsu Sumujingu", sim: "Raibu Beer-Lambert TD Kogaku Shimyureshon", v3d: "Intarakutibu 3D Byu (Doraggu de Kaiten, Sukuroru de Zumu)" }}
+  en: {{ art: "1. Artwork & AI Art Studio", stack: "2. Filament TD Stack (Bottom to Top)", geom: "3. Slicer & Relief Geometry", tone: "4. Tone & Printability Smoothing", sim: "Live Beer-Lambert TD Optical Simulation", v3d: "Interactive 3D Relief Viewport (Drag to Orbit, Scroll to Zoom)", tabUp: "Upload / Presets", tabAi: "AI Art Studio", genAi: "Generate 3D-Ready Art", clr: "Clear", copyP: "Copy", editP: "Edit Full Prompt (Pre-configured for 3D Print)", rsTitle: "AI Photo Restyle (Optimize Photo for 3D)", rsBtn: "Optimize Photo with AI", rsOrig: "Original", rsEdit: "Edit Photo Restyle Prompt" }},
+  pt: {{ art: "1. Arte & Estúdio de IA", stack: "2. Pilha de Filamentos TD (Base ao Topo)", geom: "3. Fatiamento & Geometria do Relevo", tone: "4. Tons & Suavização de Impressão", sim: "Simulação Óptica TD Beer-Lambert ao Vivo", v3d: "Viewport 3D Interativo (Arraste para Girar, Scroll para Zoom)", tabUp: "Upload / Presets", tabAi: "Estúdio IA", genAi: "Gerar Arte 3D com IA", clr: "Remover", copyP: "Copiar", editP: "Editar Prompt Completo (Calibrado p/ 3D)", rsTitle: "Otimizar Foto com IA (Photo Restyle)", rsBtn: "Otimizar Foto com IA", rsOrig: "Original", rsEdit: "Editar Prompt de Otimização" }},
+  es: {{ art: "1. Arte y Estudio de IA", stack: "2. Pila de Filamentos TD (Base a Tope)", geom: "3. Laminado y Geometría del Relieve", tone: "4. Tonos y Suavizado de Impresión", sim: "Simulación Óptica TD Beer-Lambert en Vivo", v3d: "Visor 3D Interactivo (Arrastra para Orbitar, Scroll para Zoom)", tabUp: "Subir / Presets", tabAi: "Estudio IA", genAi: "Generar Arte 3D con IA", clr: "Quitar", copyP: "Copiar", editP: "Editar Prompt Completo (Calibrado p/ 3D)", rsTitle: "Optimizar Foto con IA (Photo Restyle)", rsBtn: "Optimizar Foto con IA", rsOrig: "Original", rsEdit: "Editar Prompt de Foto" }},
+  de: {{ art: "1. Motiv & KI-Kunststudio", stack: "2. Filament-TD-Stapel (Unten nach Oben)", geom: "3. Slicer- & Relief-Geometrie", tone: "4. Tonwerte & Druckglättung", sim: "Live Beer-Lambert TD-Optiksimulation", v3d: "Interaktive 3D-Vorschau (Ziehen zum Drehen, Scrollen zum Zoomen)", tabUp: "Upload / Presets", tabAi: "KI-Studio", genAi: "3D-Kunst Generieren", clr: "Entfernen", copyP: "Kopieren", editP: "Vollständigen Prompt bearbeiten", rsTitle: "KI-Foto-Optimierung (Photo Restyle)", rsBtn: "Foto mit KI optimieren", rsOrig: "Original", rsEdit: "Foto-Prompt bearbeiten" }},
+  fr: {{ art: "1. Image & Studio IA", stack: "2. Pile de Filaments TD (Bas vers Haut)", geom: "3. Tranchage & Géométrie du Relief", tone: "4. Tons & Lissage d'Impression", sim: "Simulation Optique TD Beer-Lambert en Direct", v3d: "Vue 3D Interactive (Glisser pour Pivoter, Molette pour Zoomer)", tabUp: "Import / Presets", tabAi: "Studio IA", genAi: "Générer Art 3D IA", clr: "Effacer", copyP: "Copier", editP: "Modifier le prompt complet", rsTitle: "Optimisation Photo IA (Photo Restyle)", rsBtn: "Optimiser Photo avec IA", rsOrig: "Original", rsEdit: "Modifier le prompt photo" }},
+  zh: {{ art: "1. 图像与 AI 艺术工作室", stack: "2. 耗材 TD 堆叠 (底至顶)", geom: "3. 切片与浮雕几何", tone: "4. 色调与打印平滑", sim: "实时 Beer-Lambert TD 光学模拟", v3d: "交互式 3D 视图 (拖动旋转，滚轮缩放)", tabUp: "上传 / 预设", tabAi: "AI 艺术工作室", genAi: "生成 3D 打印艺术", clr: "清除", copyP: "复制", editP: "编辑完整提示词", rsTitle: "AI 照片风格优化 (Img2Img)", rsBtn: "AI 优化上传照片", rsOrig: "原图", rsEdit: "编辑照片优化提示词" }},
+  ja: {{ art: "1. アート & AI スタジオ", stack: "2. フィラメント TD スタック", geom: "3. スライス & レリーフ形状", tone: "4. トーン & プリント平滑化", sim: "ライブ Beer-Lambert TD 光学シミュレーション", v3d: "インタラクティブ 3D ビュー", tabUp: "アップロード", tabAi: "AI スタジオ", genAi: "3D用アートを生成", clr: "削除", copyP: "コピー", editP: "フルプロンプトを編集", rsTitle: "AI 写真リスタイル (3D最適化)", rsBtn: "AIで写真を最適化", rsOrig: "元画像", rsEdit: "リスタイルプロンプト編集" }}
 }};
 
 let state = {{
@@ -3881,7 +3993,60 @@ function draw3D() {{
 
 function handleHostResponse(raw) {{
   const data = (typeof raw === "string") ? JSON.parse(raw) : raw;
+  if (data && data.action === "config_summary" && data.summary) {{
+    const s = data.summary;
+    const lbl = document.getElementById("aiProvLabel");
+    if (lbl) lbl.textContent = s.provider_label + (s.model_short ? " · " + s.model_short : "");
+    const rlbl = document.getElementById("restyleProvLabel");
+    if (rlbl) rlbl.textContent = s.img2img_label || s.provider_label;
+    return;
+  }}
+  if (data && data.action === "ai_art_ready") {{
+    const btn = document.getElementById("btnGenAiArt");
+    if (btn) btn.disabled = false;
+    if (!data.ok) {{
+      setAiStatus("err", data.error || "AI generation failed.");
+      return;
+    }}
+    lastAiDataUrl = data.data_url || "";
+    document.getElementById("btnSaveAiPng").style.display = lastAiDataUrl ? "" : "none";
+    setAiStatus("ok", "Generated with " + (data.provider_used || "AI") + (data.saved_path ? " (auto-saved)" : "") + "!");
+    if (state.studio_mode === "line_stand" && document.getElementById("lsInputMode")) {{
+      document.getElementById("lsInputMode").value = "sketch";
+      state.ls_input_mode = "sketch";
+    }}
+    if (lastAiDataUrl) loadImageFromDataUrl(lastAiDataUrl, "AI Art (" + (data.provider_used || "AI") + ")");
+    return;
+  }}
+  if (data && data.action === "restyle_art_ready") {{
+    const btn = document.getElementById("btnRestylePhoto");
+    if (btn) btn.disabled = false;
+    if (!data.ok) {{
+      setRestyleStatus("err", data.error || "AI Photo Restyle failed.");
+      return;
+    }}
+    lastAiDataUrl = data.data_url || "";
+    document.getElementById("btnSaveAiPng").style.display = lastAiDataUrl ? "" : "none";
+    document.getElementById("btnRestoreOrig").style.display = originalUploadDataUrl ? "" : "none";
+    setRestyleStatus("ok", "Optimized with " + (data.provider_used || "AI") + (data.saved_path ? " (auto-saved)" : "") + "!");
+    if (state.studio_mode === "line_stand" && document.getElementById("lsInputMode")) {{
+      document.getElementById("lsInputMode").value = "sketch";
+      state.ls_input_mode = "sketch";
+    }}
+    if (lastAiDataUrl) loadImageFromDataUrl(lastAiDataUrl, "AI Optimized (" + (data.provider_used || "AI") + ")");
+    return;
+  }}
   if (!data || !data.ok) {{
+    const btn = document.getElementById("btnGenAiArt");
+    if (btn && btn.disabled) {{
+      btn.disabled = false;
+      setAiStatus("err", data && data.error ? data.error : "AI generation failed.");
+    }}
+    const rbtn = document.getElementById("btnRestylePhoto");
+    if (rbtn && rbtn.disabled) {{
+      rbtn.disabled = false;
+      setRestyleStatus("err", data && data.error ? data.error : "AI Photo Restyle failed.");
+    }}
     document.getElementById("statusMsg").textContent = "Error: " + (data && data.error ? data.error : "Unknown");
     return;
   }}
@@ -4038,15 +4203,255 @@ document.getElementById("btnExportSTL").onclick = () => {{
   sendHost({{ action: "export_stl", params: state }});
 }};
 
-document.getElementById("langSel").onchange = () => {{
-  const l = I18N[document.getElementById("langSel").value] || I18N.en;
-  document.getElementById("t_art").textContent = l.art;
-  document.getElementById("t_stack").textContent = l.stack;
-  document.getElementById("t_geom").textContent = l.geom;
-  document.getElementById("t_tone").textContent = l.tone;
-  document.getElementById("t_vp_sim").textContent = l.sim;
-  document.getElementById("t_vp_3d").textContent = l.v3d;
+function applyLanguage(code) {{
+  const l = I18N[code] || I18N.en;
+  const setT = (id, v) => {{ const e = document.getElementById(id); if (e && v) e.textContent = v; }};
+  setT("t_art", l.art);
+  setT("t_stack", l.stack);
+  setT("t_geom", l.geom);
+  setT("t_tone", l.tone);
+  setT("t_vp_sim", l.sim);
+  setT("t_vp_3d", l.v3d);
+  setT("tabUpload", l.tabUp);
+  setT("tabAiStudio", l.tabAi);
+  setT("btnGenAiArt", l.genAi);
+  setT("btnClearArt", l.clr);
+  setT("btnCopyAiPrompt", l.copyP);
+  setT("t_ai_edit_prompt", l.editP);
+  setT("t_restyle_title", l.rsTitle);
+  setT("btnRestylePhoto", l.rsBtn);
+  setT("btnRestoreOrig", l.rsOrig);
+  setT("btnCopyRestylePrompt", l.copyP);
+  setT("t_restyle_edit", l.rsEdit);
+  try {{ localStorage.setItem("orca_fp_lang", code); }} catch(_) {{}}
+}}
+document.getElementById("langSel").onchange = () => applyLanguage(document.getElementById("langSel").value);
+try {{
+  const savedLang = localStorage.getItem("orca_fp_lang");
+  if (savedLang && I18N[savedLang]) {{
+    document.getElementById("langSel").value = savedLang;
+    applyLanguage(savedLang);
+  }}
+}} catch(_) {{}}
+
+// --- v1.3.0 Multi-AI Art Studio + AI Photo Restyle (Img2Img) Controller ---
+let lastAiDataUrl = "";
+let originalUploadDataUrl = "";
+let originalUploadLabel = "";
+
+const AI_PRESET_PROMPTS = {{
+  fp_hueforge_landscape: (subj, style) => `Dramatic high-contrast 3D filament painting relief artwork of ${{subj || "misty mountain peaks at fiery sunset over a reflective alpine lake"}}, bold layered tonal luminance separation from deep jet-black shadows to glowing midtones and crisp bright highlights, painterly posterized depth, clean composition filling 95% of square frame, ${{style}}, NO text, NO watermark, NO border frame.`,
+  fp_cyber_neon: (subj, style) => `Dramatic high-contrast cyberpunk neon portrait of ${{subj || "a fierce robotic wolf with glowing cyan visor and magenta rim lighting"}}, pure deep obsidian black background, razor-sharp luminous highlights and clean midtone bands engineered for 4-color 3D filament painting, ${{style}}, NO text, NO watermark.`,
+  fp_color_pop: (subj, style) => `High-contrast graphic noir illustration of ${{subj || "a lone samurai standing in falling rain beneath a vivid crimson moon"}}, stark black and bright white chiaroscuro lighting with ONE bold vibrant crimson red focal accent, engineered for color-pop 3D filament painting, ${{style}}, NO text, NO watermark.`,
+  fp_stained_glass: (subj, style) => `Bold stained-glass mosaic illustration of ${{subj || "a majestic phoenix rising from golden flames"}}, thick continuous black lead outlines separating luminous jewel-toned shapes with strong light-to-dark contrast, engineered for 3D filament painting relief, ${{style}}, NO text, NO 3D mockup.`,
+  fp_ukiyoe_wave: (subj, style) => `Classic Japanese ukiyo-e woodblock print of ${{subj || "a crashing ocean wave framing Mount Fuji under a warm sun"}}, crisp dark ink contours, layered indigo, warm cream, and vermilion tonal bands ideal for 4-color 3D filament painting, ${{style}}, NO text, NO calligraphy.`,
+  lp_line_portrait: (subj, style) => `Studio high-contrast black-and-white chiaroscuro portrait of ${{subj || "a noble lion head facing forward"}}, crisp directional lighting, clean tonal gradients, pure solid white #FFFFFF background, engineered for 1-color 3D Line Portrait wall art, NO clutter, NO text.`,
+  ls_faceless_stand: (subj, style) => `Minimalist continuous bold black ink line-art drawing of ${{subj || "a loving couple holding hands with a small heart"}}, thick clean closed black strokes on a pure solid white #FFFFFF background, zero shading, zero gradients, engineered for 3D printable Line Art Photo Stand, NO text, NO mockup.`,
+  custom: (subj) => subj || ""
 }};
+const AI_STYLE_HINTS = {{
+  td_relief: "strong 4-step luminance hierarchy for Beer-Lambert TD filament blending",
+  color_pop: "stark monochrome shadows with one vivid saturated accent color",
+  bw_line: "pure high-contrast black and white tones with crisp edges"
+}};
+
+const RESTYLE_PROMPTS = {{
+  fp_relief: "Transform this exact photo into a dramatic high-contrast 4-tone 3D filament painting artwork. Preserve the exact subject, face, pose, and composition, while simplifying clutter, deepening obsidian shadows, boosting midtone separation, and brightening clean highlights for Beer-Lambert TD filament blending. NO text, NO watermark.",
+  fp_color_pop: "Transform this exact photo into a high-contrast graphic noir illustration. Preserve the exact subject and pose, convert the scene and shadows to stark dramatic black and crisp white chiaroscuro, and keep ONLY the main focal element in one vivid saturated accent color for 3D Color Pop filament painting. NO text, NO watermark.",
+  lp_bw: "Transform this exact photo into a crisp high-contrast black-and-white studio chiaroscuro portrait on a clean pure solid white #FFFFFF background. Preserve the exact subject and facial likeness while removing background clutter and sharpening light-to-dark contrast for 1-color 3D Line Portrait wall art. NO text.",
+  ls_ink: "Convert this exact photo into a clean minimalist continuous bold black ink line-art drawing on a pure solid white #FFFFFF background. Preserve the exact silhouettes, hair, clothing contours, and pose with thick closed black strokes, minimalist faceless style (zero messy facial shading, zero gradients, zero background), engineered for a 3D printable Line Art Photo Stand. NO text.",
+  custom_restyle: ""
+}};
+
+function refreshAiPromptBox() {{
+  const pk = document.getElementById("aiPresetSel").value;
+  const sk = document.getElementById("aiStyleSel").value;
+  const subj = document.getElementById("aiSubject").value.trim();
+  const fn = AI_PRESET_PROMPTS[pk] || AI_PRESET_PROMPTS.fp_hueforge_landscape;
+  if (pk !== "custom") {{
+    document.getElementById("aiFullPrompt").value = fn(subj, AI_STYLE_HINTS[sk] || "");
+  }} else if (subj && !document.getElementById("aiFullPrompt").value.trim()) {{
+    document.getElementById("aiFullPrompt").value = subj;
+  }}
+}}
+
+function refreshRestylePromptBox() {{
+  const pk = document.getElementById("restylePresetSel").value;
+  if (pk !== "custom_restyle") {{
+    document.getElementById("restyleFullPrompt").value = RESTYLE_PROMPTS[pk] || RESTYLE_PROMPTS.fp_relief;
+  }}
+}}
+
+function syncRestylePresetToMode() {{
+  const mode = document.getElementById("studioMode").value;
+  const sel = document.getElementById("restylePresetSel");
+  if (!sel || sel.value === "custom_restyle") return;
+  if (mode === "line_portrait") sel.value = "lp_bw";
+  else if (mode === "line_stand") sel.value = "ls_ink";
+  else if (document.getElementById("mapMode").value === "color_pop") sel.value = "fp_color_pop";
+  else sel.value = "fp_relief";
+  refreshRestylePromptBox();
+}}
+
+document.getElementById("studioMode").addEventListener("change", syncRestylePresetToMode);
+document.getElementById("restylePresetSel").onchange = () => {{
+  if (document.getElementById("restylePresetSel").value === "custom_restyle") {{
+    document.getElementById("restylePromptDetails").open = true;
+  }}
+  refreshRestylePromptBox();
+}};
+document.getElementById("restyleStrength").addEventListener("input", () => {{
+  const v = Math.round(parseFloat(document.getElementById("restyleStrength").value || "0.58") * 100);
+  document.getElementById("restyleStrengthVal").textContent = v + "%";
+}});
+
+function setSourceTab(tab) {{
+  const isAi = tab === "ai";
+  document.getElementById("tabUpload").classList.toggle("active", !isAi);
+  document.getElementById("tabAiStudio").classList.toggle("active", isAi);
+  document.getElementById("paneUpload").classList.toggle("active", !isAi);
+  document.getElementById("paneAiStudio").classList.toggle("active", isAi);
+}}
+document.getElementById("tabUpload").onclick = () => setSourceTab("upload");
+document.getElementById("tabAiStudio").onclick = () => {{ setSourceTab("ai"); refreshAiPromptBox(); }};
+document.getElementById("aiPresetSel").onchange = () => {{
+  const pk = document.getElementById("aiPresetSel").value;
+  if (pk === "custom") document.getElementById("aiPromptDetails").open = true;
+  if (pk === "lp_line_portrait" || pk === "ls_faceless_stand") document.getElementById("aiStyleSel").value = "bw_line";
+  else if (pk === "fp_color_pop") document.getElementById("aiStyleSel").value = "color_pop";
+  else if (pk.startsWith("fp_")) document.getElementById("aiStyleSel").value = "td_relief";
+  refreshAiPromptBox();
+}};
+document.getElementById("aiStyleSel").onchange = refreshAiPromptBox;
+document.getElementById("aiSubject").addEventListener("input", refreshAiPromptBox);
+
+function setBoxStatus(id, kind, msg) {{
+  const box = document.getElementById(id);
+  if (!box) return;
+  box.className = "ai-status" + (kind ? " " + kind : "");
+  box.textContent = msg || "";
+}}
+const setAiStatus = (k, m) => setBoxStatus("aiStatusBox", k, m);
+const setRestyleStatus = (k, m) => setBoxStatus("restyleStatusBox", k, m);
+
+document.getElementById("btnCopyAiPrompt").onclick = () => {{
+  refreshAiPromptBox();
+  const txt = document.getElementById("aiFullPrompt").value.trim();
+  if (!txt) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(txt);
+  setAiStatus("ok", "Prompt copied to clipboard!");
+}};
+
+document.getElementById("btnCopyRestylePrompt").onclick = () => {{
+  const pk = document.getElementById("restylePresetSel").value;
+  if (pk !== "custom_restyle" && !document.getElementById("restylePromptDetails").open) refreshRestylePromptBox();
+  const txt = document.getElementById("restyleFullPrompt").value.trim();
+  if (!txt) return;
+  if (navigator.clipboard) navigator.clipboard.writeText(txt);
+  setRestyleStatus("ok", "Photo Restyle prompt copied to clipboard!");
+}};
+
+document.getElementById("btnGenAiArt").onclick = () => {{
+  const pk = document.getElementById("aiPresetSel").value;
+  if (pk !== "custom" && !document.getElementById("aiPromptDetails").open) refreshAiPromptBox();
+  const prompt = document.getElementById("aiFullPrompt").value.trim() || document.getElementById("aiSubject").value.trim();
+  if (!prompt) {{
+    setAiStatus("err", "Type a subject or custom prompt first.");
+    return;
+  }}
+  const btn = document.getElementById("btnGenAiArt");
+  btn.disabled = true;
+  setAiStatus("busy", "Generating 3D-ready artwork with AI...");
+  sendHost({{ action: "generate_ai_art", prompt }});
+}};
+
+document.getElementById("btnRestylePhoto").onclick = () => {{
+  if (!originalUploadDataUrl) {{
+    setRestyleStatus("err", "Upload a photo first.");
+    return;
+  }}
+  const pk = document.getElementById("restylePresetSel").value;
+  if (pk !== "custom_restyle" && !document.getElementById("restylePromptDetails").open) refreshRestylePromptBox();
+  const prompt = document.getElementById("restyleFullPrompt").value.trim();
+  if (!prompt) {{
+    setRestyleStatus("err", "Enter a photo optimization instruction first.");
+    return;
+  }}
+  const strength = parseFloat(document.getElementById("restyleStrength").value || "0.58");
+  const btn = document.getElementById("btnRestylePhoto");
+  btn.disabled = true;
+  setRestyleStatus("busy", "Optimizing your photo for 3D printing with AI...");
+  sendHost({{ action: "restyle_photo", prompt, image_data_url: originalUploadDataUrl, strength }});
+}};
+
+document.getElementById("btnRestoreOrig").onclick = () => {{
+  if (!originalUploadDataUrl) return;
+  loadImageFromDataUrl(originalUploadDataUrl, originalUploadLabel || "Original Photo");
+  document.getElementById("btnRestoreOrig").style.display = "none";
+  setRestyleStatus("ok", "Restored original uploaded photo.");
+}};
+
+document.getElementById("btnSaveAiPng").onclick = () => {{
+  if (!lastAiDataUrl) return;
+  const a = document.createElement("a");
+  a.href = lastAiDataUrl;
+  a.download = "filament_painting_ai_art.png";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}};
+
+document.getElementById("btnClearArt").onclick = () => {{
+  state.upload_rgba = null;
+  lastAiDataUrl = "";
+  originalUploadDataUrl = "";
+  originalUploadLabel = "";
+  const fiEl = document.getElementById("fileInput");
+  if (fiEl) fiEl.value = "";
+  document.getElementById("dropzone").textContent = "Click or drop PNG / JPG / WEBP image here";
+  document.getElementById("btnSaveAiPng").style.display = "none";
+  document.getElementById("btnClearArt").style.display = "none";
+  document.getElementById("btnRestoreOrig").style.display = "none";
+  const rb = document.getElementById("restyleBox");
+  if (rb) {{ rb.classList.remove("visible"); rb.open = false; }}
+  setAiStatus("", "");
+  setRestyleStatus("", "");
+  schedulePreview();
+}};
+
+function loadImageFromDataUrl(dataUrl, label) {{
+  const img = new Image();
+  img.onload = () => {{
+    const maxDim = 400;
+    const sc = Math.min(1.0, maxDim / Math.max(img.width, img.height, 1));
+    const cw = Math.max(24, Math.round(img.width * sc));
+    const ch = Math.max(24, Math.round(img.height * sc));
+    const c = document.createElement("canvas");
+    c.width = cw; c.height = ch;
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, cw, ch);
+    const px = ctx.getImageData(0, 0, cw, ch).data;
+    let bin = "";
+    for (let i = 0; i < px.length; i += 8192) {{
+      bin += String.fromCharCode.apply(null, px.subarray(i, Math.min(i + 8192, px.length)));
+    }}
+    state.upload_rgba = {{ w: cw, h: ch, b64: btoa(bin) }};
+    document.getElementById("dropzone").textContent = "Loaded: " + label + " (" + cw + "x" + ch + ")";
+    document.getElementById("btnClearArt").style.display = "";
+    syncStateFromInputs();
+    if (state.studio_mode === "painting") {{
+      document.getElementById("statusMsg").textContent = "Auto-matching filament palette to artwork...";
+      sendHost({{ action: "auto_match_palette", params: state }});
+    }} else {{
+      schedulePreview();
+    }}
+  }};
+  img.src = dataUrl;
+}}
+
+refreshAiPromptBox();
+refreshRestylePromptBox();
+sendHost({{ action: "get_config_summary" }});
 
 // File upload dropzone
 const dz = document.getElementById("dropzone");
@@ -4079,7 +4484,21 @@ function readImageFile(file) {{
         bin += String.fromCharCode.apply(null, px.subarray(i, Math.min(i + 8192, px.length)));
       }}
       state.upload_rgba = {{ w: cw, h: ch, b64: btoa(bin) }};
+      // Save 512px PNG copy of original photo for native AI Photo Restyle (Img2Img) & 1-click Restore
+      const rsc = Math.min(1.0, 480 / Math.max(img.width, img.height, 1));
+      const rw = Math.max(64, Math.round(img.width * rsc));
+      const rh = Math.max(64, Math.round(img.height * rsc));
+      const rc = document.createElement("canvas");
+      rc.width = rw; rc.height = rh;
+      rc.getContext("2d").drawImage(img, 0, 0, rw, rh);
+      originalUploadDataUrl = rc.toDataURL("image/png");
+      originalUploadLabel = file.name;
       dz.textContent = "Loaded: " + file.name + " (" + cw + "x" + ch + ")";
+      document.getElementById("btnClearArt").style.display = "";
+      document.getElementById("btnRestoreOrig").style.display = "none";
+      const rb = document.getElementById("restyleBox");
+      if (rb) rb.classList.add("visible");
+      syncRestylePresetToMode();
       syncStateFromInputs();
       document.getElementById("statusMsg").textContent = "Auto-matching filament palette to uploaded artwork...";
       sendHost({{ action: "auto_match_palette", params: state }});
@@ -4344,6 +4763,805 @@ _ENGINE = FilamentPaintingEngine()
 _DOCK_HANDLE: Any = None
 
 
+
+# ---------------------------------------------------------------------------
+# v1.3.0: Native Configuration Store, Multi-AI Art + Photo Restyle (Img2Img)
+# ---------------------------------------------------------------------------
+_ENGINE_LOCK = threading.Lock()
+_PERMS_REQUESTED = False
+
+AI_NETWORK_HOSTS = [
+    "api.cloudflare.com",
+    "image.pollinations.ai",
+    "gen.pollinations.ai",
+    "router.huggingface.co",
+    "api-inference.huggingface.co",
+    "generativelanguage.googleapis.com",
+    "api.openai.com",
+    "127.0.0.1",
+    "localhost",
+]
+
+
+def _ensure_ai_permissions() -> None:
+    global _PERMS_REQUESTED
+    if _PERMS_REQUESTED or orca is None:
+        return
+    try:
+        if hasattr(orca, "request_permissions"):
+            orca.request_permissions(network_http=AI_NETWORK_HOSTS, threading=True)
+        _PERMS_REQUESTED = True
+    except Exception:
+        pass
+
+
+class FilamentPaintingConfigStore:
+    """Stores AI provider credentials, AI Art Auto-Save folder & Custom Export folder."""
+
+    DEFAULT_CONFIG: Dict[str, Any] = {
+        "ai_provider": "cloudflare",
+        "cf_account_id": "",
+        "cf_api_token": "",
+        "cf_model": "@cf/black-forest-labs/flux-1-schnell",
+        "pollinations_api_key": "",
+        "pollinations_model": "flux",
+        "hf_token": "",
+        "hf_model": "black-forest-labs/FLUX.1-schnell",
+        "gemini_api_key": "",
+        "gemini_model": "imagen-3.0-generate-002",
+        "openai_api_key": "",
+        "openai_model": "gpt-image-1",
+        "ollama_url": "http://127.0.0.1:11434",
+        "ollama_model": "x/flux2-klein:4b",
+        "ai_auto_save": True,
+        "ai_save_dir": str(pathlib.Path.home() / "Pictures" / "OrcaFilamentPainting_AI_Art"),
+        "export_mode": "download",
+        "custom_export_dir": str(pathlib.Path.home() / "Documents" / "OrcaFilamentPainting_Exports"),
+    }
+
+    def __init__(self) -> None:
+        self._path = pathlib.Path.home() / ".orca_filament_painting_studio_config.json"
+        self._cap: Any = None
+
+    def bind_cap(self, cap: Any) -> None:
+        if cap is not None:
+            self._cap = cap
+
+    def load(self, cap: Any = None) -> Dict[str, Any]:
+        if cap is not None:
+            self._cap = cap
+        cfg = dict(self.DEFAULT_CONFIG)
+        try:
+            if self._path.is_file():
+                raw = json.loads(self._path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cfg.update(raw)
+        except Exception:
+            pass
+        # Also merge OrcaSlicer's native plugin config store (saved via window.orca.saveConfig)
+        active_cap = cap or self._cap
+        if active_cap is not None and hasattr(active_cap, "get_config"):
+            try:
+                nc = active_cap.get_config()
+                if isinstance(nc, str) and nc.strip():
+                    nc = json.loads(nc)
+                if isinstance(nc, dict):
+                    for k, v in nc.items():
+                        if k in self.DEFAULT_CONFIG and v is not None:
+                            cfg[k] = v
+            except Exception:
+                pass
+        return cfg
+
+    def save(self, updates: Dict[str, Any]) -> Dict[str, Any]:
+        cfg = self.load()
+        for k, v in (updates or {}).items():
+            if k in self.DEFAULT_CONFIG:
+                cfg[k] = v
+        try:
+            self._path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+        return cfg
+
+    def public_summary(self) -> Dict[str, Any]:
+        cfg = self.load()
+        prov = str(cfg.get("ai_provider") or "cloudflare")
+        model_map = {
+            "cloudflare": str(cfg.get("cf_model") or "flux-1-schnell").split("/")[-1],
+            "pollinations": str(cfg.get("pollinations_model") or "flux"),
+            "huggingface": str(cfg.get("hf_model") or "FLUX.1-schnell").split("/")[-1],
+            "gemini": str(cfg.get("gemini_model") or "imagen-3.0"),
+            "openai": str(cfg.get("openai_model") or "gpt-image-1"),
+            "ollama": str(cfg.get("ollama_model") or "flux2-klein:4b"),
+        }
+        label_map = {
+            "cloudflare": "Cloudflare AI",
+            "pollinations": "Pollinations.ai",
+            "huggingface": "Hugging Face",
+            "gemini": "Google Gemini",
+            "openai": "OpenAI",
+            "ollama": "Local Ollama",
+        }
+        img2img_label_map = {
+            "cloudflare": "Cloudflare FLUX.2 Klein 4B (Free)",
+            "ollama": f"Local Ollama ({model_map['ollama']})",
+            "gemini": "Google Gemini Img2Img",
+            "openai": "OpenAI gpt-image-1 Edit",
+            "pollinations": "Copy Prompt (or switch to Cloudflare/Ollama/Gemini/OpenAI)",
+            "huggingface": "Copy Prompt (or switch to Cloudflare/Ollama/Gemini/OpenAI)",
+        }
+        return {
+            "ai_provider": prov,
+            "provider_label": label_map.get(prov, prov),
+            "model_short": model_map.get(prov, ""),
+            "img2img_label": img2img_label_map.get(prov, prov),
+            "img2img_native": prov in ("cloudflare", "ollama", "gemini", "openai"),
+            "export_mode": cfg.get("export_mode", "download"),
+            "custom_export_dir": cfg.get("custom_export_dir", ""),
+            "ai_auto_save": bool(cfg.get("ai_auto_save", True)),
+            "ai_save_dir": cfg.get("ai_save_dir", ""),
+        }
+
+
+_CONFIG_STORE = FilamentPaintingConfigStore()
+
+
+def _http_post_json(url: str, payload: Dict[str, Any], headers: Dict[str, str], timeout: int = 90) -> Tuple[bytes, str]:
+    body = json.dumps(payload).encode("utf-8")
+    req_headers = {"Content-Type": "application/json", "User-Agent": f"OrcaFilamentPaintingStudio/{PLUGIN_VERSION}"}
+    req_headers.update(headers)
+    req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctype = str(resp.headers.get("Content-Type") or "")
+        return resp.read(), ctype
+
+
+def _http_post_multipart(
+    url: str,
+    fields: Dict[str, str],
+    files: List[Tuple[str, str, str, bytes]],
+    headers: Dict[str, str],
+    timeout: int = 100,
+) -> Tuple[bytes, str]:
+    boundary = f"----OrcaFPBoundary{uuid.uuid4().hex}"
+    chunks: List[bytes] = []
+    for k, v in fields.items():
+        chunks.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8")
+        )
+    for field_name, fname, mime, fbytes in files:
+        chunks.append(
+            (
+                f"--{boundary}\r\n"
+                f"Content-Disposition: form-data; name=\"{field_name}\"; filename=\"{fname}\"\r\n"
+                f"Content-Type: {mime}\r\n\r\n"
+            ).encode("utf-8")
+            + fbytes
+            + b"\r\n"
+        )
+    chunks.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(chunks)
+    req_headers = {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "User-Agent": f"OrcaFilamentPaintingStudio/{PLUGIN_VERSION}",
+    }
+    req_headers.update(headers)
+    req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctype = str(resp.headers.get("Content-Type") or "")
+        return resp.read(), ctype
+
+
+def _http_get_bytes(url: str, headers: Dict[str, str], timeout: int = 90) -> Tuple[bytes, str]:
+    req_headers = {"User-Agent": f"OrcaFilamentPaintingStudio/{PLUGIN_VERSION}"}
+    req_headers.update(headers)
+    req = urllib.request.Request(url, headers=req_headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        ctype = str(resp.headers.get("Content-Type") or "")
+        return resp.read(), ctype
+
+
+def _parse_ollama_image_response(data: bytes) -> Optional[bytes]:
+    text = data.decode("utf-8", errors="replace").strip()
+    if not text:
+        return None
+    # Ollama /api/generate may return a single JSON object or newline-delimited JSON lines
+    for line in reversed(text.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        b64 = obj.get("image") or ((obj.get("images") or [None])[0])
+        if b64:
+            return base64.b64decode(b64)
+    return None
+
+
+def _detect_img_mime(raw: bytes) -> Tuple[str, str]:
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png", ".png"
+    if raw[:3] == b"\xff\xd8\xff":
+        return "image/jpeg", ".jpg"
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp", ".webp"
+    return "image/png", ".png"
+
+
+def _save_ai_image_disk(raw: bytes, ext: str, prompt: str, cfg: Dict[str, Any], prefix: str = "fp") -> str:
+    if not cfg.get("ai_auto_save", True):
+        return ""
+    folder = str(cfg.get("ai_save_dir") or "").strip()
+    if not folder:
+        return ""
+    try:
+        out_dir = pathlib.Path(os.path.expanduser(folder))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        slug = re.sub(r"[^a-zA-Z0-9]+", "_", prompt.lower()).strip("_")[:36] or "ai_art"
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        fpath = out_dir / f"{prefix}_{stamp}_{slug}{ext}"
+        fpath.write_bytes(raw)
+        return str(fpath)
+    except Exception:
+        return ""
+
+
+def _generate_ai_artwork(prompt: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    _ensure_ai_permissions()
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return {"ok": False, "error": "Please enter a subject or prompt first."}
+
+    prov = str(cfg.get("ai_provider") or "cloudflare")
+    raw_img: Optional[bytes] = None
+    used_label = prov
+
+    try:
+        if prov == "cloudflare":
+            acc = str(cfg.get("cf_account_id") or "").strip()
+            tok = str(cfg.get("cf_api_token") or "").strip()
+            model = str(cfg.get("cf_model") or "@cf/black-forest-labs/flux-1-schnell").strip()
+            if not acc or not tok:
+                return {"ok": False, "error": "Configure Cloudflare Account ID & API Token in Plugins -> Configuration."}
+            url = f"https://api.cloudflare.com/client/v4/accounts/{acc}/ai/run/{model}"
+            if "flux-2" in model.lower():
+                data, ctype = _http_post_multipart(
+                    url, {"prompt": prompt, "width": "1024", "height": "1024"}, [],
+                    {"Authorization": f"Bearer {tok}"}, timeout=90,
+                )
+            else:
+                data, ctype = _http_post_json(
+                    url, {"prompt": prompt, "num_steps": 4},
+                    {"Authorization": f"Bearer {tok}"}, timeout=90,
+                )
+            if "application/json" in ctype.lower() or data[:1] == b"{":
+                obj = json.loads(data.decode("utf-8", errors="replace"))
+                b64 = (obj.get("result") or {}).get("image")
+                if not b64:
+                    errs = obj.get("errors") or obj
+                    return {"ok": False, "error": f"Cloudflare AI error: {errs}"}
+                raw_img = base64.b64decode(b64)
+            else:
+                raw_img = data
+            used_label = f"Cloudflare Workers AI ({model.split('/')[-1]})"
+
+        elif prov == "pollinations":
+            model = str(cfg.get("pollinations_model") or "flux").strip()
+            key = str(cfg.get("pollinations_api_key") or "").strip()
+            q = urllib.parse.quote(prompt)
+            seed = int(time.time() * 1000) % 999999
+            url = f"https://image.pollinations.ai/prompt/{q}?width=1024&height=1024&model={urllib.parse.quote(model)}&nologo=true&seed={seed}"
+            headers = {"Authorization": f"Bearer {key}"} if key else {}
+            raw_img, _ = _http_get_bytes(url, headers, timeout=90)
+            used_label = f"Pollinations.ai ({model})"
+
+        elif prov == "huggingface":
+            tok = str(cfg.get("hf_token") or "").strip()
+            model = str(cfg.get("hf_model") or "black-forest-labs/FLUX.1-schnell").strip()
+            if not tok:
+                return {"ok": False, "error": "Configure your Hugging Face token in Plugins -> Configuration."}
+            url = f"https://router.huggingface.co/hf-inference/models/{model}"
+            raw_img, ctype = _http_post_json(
+                url, {"inputs": prompt},
+                {"Authorization": f"Bearer {tok}", "Accept": "image/png"}, timeout=100,
+            )
+            if "application/json" in ctype.lower() and raw_img[:1] == b"{":
+                return {"ok": False, "error": f"Hugging Face error: {raw_img.decode('utf-8', errors='replace')[:240]}"}
+            used_label = f"Hugging Face ({model.split('/')[-1]})"
+
+        elif prov == "gemini":
+            key = str(cfg.get("gemini_api_key") or "").strip()
+            model = str(cfg.get("gemini_model") or "imagen-3.0-generate-002").strip()
+            if not key:
+                return {"ok": False, "error": "Configure your Google Gemini API key in Plugins -> Configuration."}
+            if "imagen" in model.lower():
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:predict?key={urllib.parse.quote(key)}"
+                data, _ = _http_post_json(
+                    url, {"instances": [{"prompt": prompt}], "parameters": {"sampleCount": 1, "aspectRatio": "1:1"}},
+                    {}, timeout=90,
+                )
+                obj = json.loads(data.decode("utf-8", errors="replace"))
+                preds = obj.get("predictions") or []
+                b64 = preds[0].get("bytesBase64Encoded") if preds else None
+                if not b64:
+                    return {"ok": False, "error": f"Gemini Imagen returned no image: {str(obj)[:220]}"}
+                raw_img = base64.b64decode(b64)
+            else:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(key)}"
+                data, _ = _http_post_json(
+                    url,
+                    {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]}},
+                    {}, timeout=90,
+                )
+                obj = json.loads(data.decode("utf-8", errors="replace"))
+                for cand in obj.get("candidates") or []:
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        inline = part.get("inlineData") or part.get("inline_data")
+                        if inline and inline.get("data"):
+                            raw_img = base64.b64decode(inline["data"])
+                            break
+                    if raw_img:
+                        break
+                if not raw_img:
+                    return {"ok": False, "error": f"Gemini returned no image: {str(obj)[:220]}"}
+            used_label = f"Google Gemini ({model})"
+
+        elif prov == "openai":
+            key = str(cfg.get("openai_api_key") or "").strip()
+            model = str(cfg.get("openai_model") or "gpt-image-1").strip()
+            if not key:
+                return {"ok": False, "error": "Configure your OpenAI API key in Plugins -> Configuration."}
+            payload: Dict[str, Any] = {"model": model, "prompt": prompt, "size": "1024x1024"}
+            if "dall-e" in model.lower():
+                payload["response_format"] = "b64_json"
+            data, _ = _http_post_json(
+                "https://api.openai.com/v1/images/generations", payload,
+                {"Authorization": f"Bearer {key}"}, timeout=100,
+            )
+            obj = json.loads(data.decode("utf-8", errors="replace"))
+            item = (obj.get("data") or [{}])[0]
+            if item.get("b64_json"):
+                raw_img = base64.b64decode(item["b64_json"])
+            elif item.get("url"):
+                raw_img, _ = _http_get_bytes(item["url"], {}, timeout=60)
+            else:
+                return {"ok": False, "error": f"OpenAI returned no image: {str(obj)[:220]}"}
+            used_label = f"OpenAI ({model})"
+
+        elif prov == "ollama":
+            base_url = str(cfg.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
+            model = str(cfg.get("ollama_model") or "x/flux2-klein:4b").strip()
+            data, _ = _http_post_json(
+                f"{base_url}/api/generate",
+                {"model": model, "prompt": prompt, "stream": False},
+                {}, timeout=180,
+            )
+            raw_img = _parse_ollama_image_response(data)
+            if not raw_img:
+                return {"ok": False, "error": f"Ollama returned no image. Ensure an image model like x/flux2-klein:4b is installed."}
+            used_label = f"Local Ollama ({model})"
+
+        else:
+            return {"ok": False, "error": f"Unknown AI provider: {prov}"}
+
+    except urllib.error.HTTPError as he:
+        err_body = ""
+        try:
+            err_body = he.read().decode("utf-8", errors="replace")[:260]
+        except Exception:
+            pass
+        return {"ok": False, "error": f"HTTP {he.code} from {prov}: {err_body or he.reason}"}
+    except Exception as exc:
+        return {"ok": False, "error": f"AI request failed ({prov}): {exc}"}
+
+    if not raw_img or len(raw_img) < 256:
+        return {"ok": False, "error": f"Empty or invalid image returned by {prov}."}
+
+    mime, ext = _detect_img_mime(raw_img)
+    saved_path = _save_ai_image_disk(raw_img, ext, prompt, cfg, prefix="fp")
+    data_url = f"data:{mime};base64,{base64.b64encode(raw_img).decode('ascii')}"
+    return {
+        "ok": True,
+        "action": "ai_art_ready",
+        "data_url": data_url,
+        "provider_used": used_label,
+        "saved_path": saved_path,
+    }
+
+
+def _restyle_uploaded_photo(prompt: str, image_data_url: str, strength: float, cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Native Image-to-Image Photo Restyle for Cloudflare, Local Ollama, Google Gemini & OpenAI."""
+    _ensure_ai_permissions()
+    prompt = str(prompt or "").strip()
+    if not prompt:
+        return {"ok": False, "action": "restyle_art_ready", "error": "Please enter a photo restyle prompt first."}
+    if not image_data_url:
+        return {"ok": False, "action": "restyle_art_ready", "error": "Upload a photo first to use AI Photo Restyle."}
+
+    b64_clean = image_data_url.split(",", 1)[1] if "," in image_data_url else image_data_url
+    try:
+        src_bytes = base64.b64decode(b64_clean)
+    except Exception:
+        return {"ok": False, "action": "restyle_art_ready", "error": "Could not decode uploaded photo."}
+
+    src_mime, _ = _detect_img_mime(src_bytes)
+    strength_clamped = max(0.25, min(0.90, float(strength or 0.58)))
+    prov = str(cfg.get("ai_provider") or "cloudflare")
+    raw_img: Optional[bytes] = None
+    used_label = prov
+
+    try:
+        if prov == "cloudflare":
+            acc = str(cfg.get("cf_account_id") or "").strip()
+            tok = str(cfg.get("cf_api_token") or "").strip()
+            if not acc or not tok:
+                return {"ok": False, "action": "restyle_art_ready", "error": "Configure Cloudflare Account ID & API Token in Plugins -> Configuration."}
+            cf_i2i_model = "@cf/black-forest-labs/flux-2-klein-4b"
+            url = f"https://api.cloudflare.com/client/v4/accounts/{acc}/ai/run/{cf_i2i_model}"
+            # Map strength (0.35..0.85) to FLUX.2 guidance (2.5..6.5)
+            guidance = round(1.5 + strength_clamped * 6.0, 2)
+            data, ctype = _http_post_multipart(
+                url,
+                {
+                    "prompt": prompt,
+                    "width": "1024",
+                    "height": "1024",
+                    "guidance": str(guidance),
+                },
+                [("input_image_0", "photo.png", src_mime, src_bytes)],
+                {"Authorization": f"Bearer {tok}"},
+                timeout=110,
+            )
+            if "application/json" in ctype.lower() or data[:1] == b"{":
+                obj = json.loads(data.decode("utf-8", errors="replace"))
+                b64 = (obj.get("result") or {}).get("image")
+                if not b64:
+                    return {"ok": False, "action": "restyle_art_ready", "error": f"Cloudflare FLUX.2 Img2Img error: {obj.get('errors') or obj}"}
+                raw_img = base64.b64decode(b64)
+            else:
+                raw_img = data
+            used_label = "Cloudflare Workers AI (FLUX.2 Klein 4B)"
+
+        elif prov == "ollama":
+            base_url = str(cfg.get("ollama_url") or "http://127.0.0.1:11434").rstrip("/")
+            model = str(cfg.get("ollama_model") or "x/flux2-klein:4b").strip()
+            data, _ = _http_post_json(
+                f"{base_url}/api/generate",
+                {
+                    "model": model,
+                    "prompt": prompt,
+                    "images": [b64_clean],
+                    "stream": False,
+                },
+                {},
+                timeout=180,
+            )
+            raw_img = _parse_ollama_image_response(data)
+            if not raw_img:
+                return {
+                    "ok": False,
+                    "action": "restyle_art_ready",
+                    "error": "Ollama did not return an edited image. Ensure Ollama supports image editing with x/flux2-klein:4b (or use Copy Prompt).",
+                }
+            used_label = f"Local Ollama Img2Img ({model})"
+
+        elif prov == "gemini":
+            key = str(cfg.get("gemini_api_key") or "").strip()
+            model = str(cfg.get("gemini_model") or "gemini-2.0-flash-exp-image-generation").strip()
+            if not key:
+                return {"ok": False, "action": "restyle_art_ready", "error": "Configure your Google Gemini API key in Plugins -> Configuration."}
+            # Imagen predict is text-only; auto-switch to Gemini multimodal image editing
+            if "imagen" in model.lower():
+                model = "gemini-2.0-flash-exp-image-generation"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(key)}"
+            data, _ = _http_post_json(
+                url,
+                {
+                    "contents": [{
+                        "parts": [
+                            {"text": prompt},
+                            {"inlineData": {"mimeType": src_mime, "data": b64_clean}},
+                        ]
+                    }],
+                    "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+                },
+                {},
+                timeout=100,
+            )
+            obj = json.loads(data.decode("utf-8", errors="replace"))
+            for cand in obj.get("candidates") or []:
+                for part in (cand.get("content") or {}).get("parts") or []:
+                    inline = part.get("inlineData") or part.get("inline_data")
+                    if inline and inline.get("data"):
+                        raw_img = base64.b64decode(inline["data"])
+                        break
+                if raw_img:
+                    break
+            if not raw_img:
+                return {"ok": False, "action": "restyle_art_ready", "error": f"Gemini Img2Img returned no image: {str(obj)[:220]}"}
+            used_label = f"Google Gemini Img2Img ({model})"
+
+        elif prov == "openai":
+            key = str(cfg.get("openai_api_key") or "").strip()
+            model = str(cfg.get("openai_model") or "gpt-image-1").strip()
+            if not key:
+                return {"ok": False, "action": "restyle_art_ready", "error": "Configure your OpenAI API key in Plugins -> Configuration."}
+            if "dall-e-3" in model.lower():
+                model = "gpt-image-1"
+            data, _ = _http_post_multipart(
+                "https://api.openai.com/v1/images/edits",
+                {"model": model, "prompt": prompt, "size": "1024x1024"},
+                [("image", "photo.png", src_mime, src_bytes)],
+                {"Authorization": f"Bearer {key}"},
+                timeout=110,
+            )
+            obj = json.loads(data.decode("utf-8", errors="replace"))
+            item = (obj.get("data") or [{}])[0]
+            if item.get("b64_json"):
+                raw_img = base64.b64decode(item["b64_json"])
+            elif item.get("url"):
+                raw_img, _ = _http_get_bytes(item["url"], {}, timeout=60)
+            else:
+                return {"ok": False, "action": "restyle_art_ready", "error": f"OpenAI Img2Img returned no image: {str(obj)[:220]}"}
+            used_label = f"OpenAI Img2Img ({model})"
+
+        else:
+            return {
+                "ok": False,
+                "action": "restyle_art_ready",
+                "error": f"Native Photo Restyle (Img2Img) requires Cloudflare (free), Local Ollama, Google Gemini, or OpenAI in Plugins -> Configuration — or click Copy to paste the prompt into any AI app.",
+            }
+
+    except urllib.error.HTTPError as he:
+        err_body = ""
+        try:
+            err_body = he.read().decode("utf-8", errors="replace")[:260]
+        except Exception:
+            pass
+        return {"ok": False, "action": "restyle_art_ready", "error": f"HTTP {he.code} from {prov} Img2Img: {err_body or he.reason}"}
+    except Exception as exc:
+        return {"ok": False, "action": "restyle_art_ready", "error": f"Photo Restyle failed ({prov}): {exc}"}
+
+    if not raw_img or len(raw_img) < 256:
+        return {"ok": False, "action": "restyle_art_ready", "error": f"Empty or invalid image returned by {prov}."}
+
+    mime, ext = _detect_img_mime(raw_img)
+    saved_path = _save_ai_image_disk(raw_img, ext, prompt, cfg, prefix="fp_restyle")
+    data_url = f"data:{mime};base64,{base64.b64encode(raw_img).decode('ascii')}"
+    return {
+        "ok": True,
+        "action": "restyle_art_ready",
+        "data_url": data_url,
+        "provider_used": used_label,
+        "saved_path": saved_path,
+    }
+
+
+def _maybe_save_custom_export(b64_data: str, filename: str) -> str:
+    cfg = _CONFIG_STORE.load()
+    if cfg.get("export_mode") != "custom_folder":
+        return ""
+    folder = str(cfg.get("custom_export_dir") or "").strip()
+    if not folder:
+        return ""
+    try:
+        out_dir = pathlib.Path(os.path.expanduser(folder))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        safe_name = re.sub(r"[^a-zA-Z0-9._-]+", "_", filename) or "filament_painting.3mf"
+        out_path = out_dir / safe_name
+        out_path.write_bytes(base64.b64decode(b64_data))
+        return str(out_path)
+    except Exception:
+        return ""
+
+
+def build_config_ui_html(cap: Any = None) -> str:
+    cfg_json = json.dumps(_CONFIG_STORE.load(cap))
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{PLUGIN_NAME} Configuration</title>
+<style>
+  :root {{
+    --bg:#0d1117; --card:#161b22; --inp:#0b0f17; --border:#30363d;
+    --text:#e6edf3; --muted:#8b949e; --accent:#06b6d4; --ok:#22c55e; --err:#ef4444;
+  }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; padding:18px; background:var(--bg); color:var(--text); font:13px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }}
+  h2 {{ margin:0 0 4px; font-size:16px; color:#fff; }}
+  .sub {{ color:var(--muted); font-size:12px; margin-bottom:14px; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:14px; margin-bottom:12px; }}
+  .card h3 {{ margin:0 0 10px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--accent); }}
+  label {{ display:block; font-size:12px; color:var(--muted); margin:8px 0 4px; }}
+  input[type=text], input[type=password], select {{
+    width:100%; padding:8px 10px; border-radius:7px; border:1px solid var(--border);
+    background:var(--inp); color:var(--text); font-size:12.5px;
+  }}
+  .row {{ display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:10px; }}
+  .chk {{ display:flex; gap:8px; align-items:center; color:var(--text); font-size:12.5px; margin-top:8px; cursor:pointer; }}
+  .chk input {{ width:auto; margin:0; }}
+  button {{
+    border:1px solid var(--border); border-radius:8px; padding:8px 14px; cursor:pointer;
+    font-weight:600; font-size:12.5px; background:#21262d; color:var(--text);
+  }}
+  button.primary {{ background:var(--accent); color:#041318; border-color:var(--accent); }}
+  .hint {{ font-size:11.5px; color:var(--muted); margin-top:6px; }}
+  .status {{ margin-top:10px; font-size:12px; font-weight:600; min-height:18px; }}
+  .ok {{ color:var(--ok); }} .err {{ color:var(--err); }}
+  .prov-box {{ display:none; margin-top:6px; padding-top:6px; border-top:1px dashed var(--border); }}
+  .prov-box.active {{ display:block; }}
+</style>
+</head>
+<body>
+  <h2>{PLUGIN_NAME} v{PLUGIN_VERSION} — Configuration</h2>
+  <div class="sub">Configure your AI Art Studio &amp; Photo Restyle (Img2Img) provider, automatic AI artwork archive folder, and optional custom export folder.</div>
+
+  <div class="card">
+    <h3>1. Multi-AI Art Studio &amp; Photo Restyle Provider</h3>
+    <label for="ai_provider">Active AI Image Provider</label>
+    <select id="ai_provider">
+      <option value="cloudflare">Cloudflare Workers AI (Free ~200 FLUX.1/day + Img2Img Photo Restyle)</option>
+      <option value="ollama">Local Ollama (100% Local Text-to-Image + Img2Img via x/flux2-klein:4b)</option>
+      <option value="gemini">Google Gemini (Imagen 3 + Gemini Img2Img Photo Restyle)</option>
+      <option value="openai">OpenAI (gpt-image-1 Generation + Photo Restyle Edit)</option>
+      <option value="pollinations">Pollinations.ai (Free Text-to-Image / Optional API Key)</option>
+      <option value="huggingface">Hugging Face Inference (Free Tier Text-to-Image)</option>
+    </select>
+
+    <div id="box_cloudflare" class="prov-box">
+      <label for="cf_account_id">Cloudflare Account ID</label>
+      <input type="text" id="cf_account_id" placeholder="32-char Cloudflare Account ID">
+      <label for="cf_api_token">Cloudflare Workers AI API Token</label>
+      <input type="password" id="cf_api_token" placeholder="Workers AI Read/Run Token">
+      <label for="cf_model">Text-to-Image Model</label>
+      <input type="text" id="cf_model">
+      <div class="hint">Free tier includes 10,000 Neurons/day (~200 FLUX.1-schnell images/day). Photo Restyle automatically uses @cf/black-forest-labs/flux-2-klein-4b (free tier, high-fidelity image editing).</div>
+    </div>
+
+    <div id="box_pollinations" class="prov-box">
+      <label for="pollinations_model">Model (flux, turbo, zimage)</label>
+      <input type="text" id="pollinations_model">
+      <label for="pollinations_api_key">Optional API Key</label>
+      <input type="password" id="pollinations_api_key" placeholder="Leave blank for free public endpoint">
+    </div>
+
+    <div id="box_huggingface" class="prov-box">
+      <label for="hf_token">Hugging Face Access Token</label>
+      <input type="password" id="hf_token" placeholder="hf_...">
+      <label for="hf_model">Model Repo</label>
+      <input type="text" id="hf_model">
+    </div>
+
+    <div id="box_gemini" class="prov-box">
+      <label for="gemini_api_key">Google AI Studio API Key</label>
+      <input type="password" id="gemini_api_key" placeholder="AIza...">
+      <label for="gemini_model">Model</label>
+      <input type="text" id="gemini_model">
+      <div class="hint">Photo Restyle (Img2Img) automatically uses Gemini multimodal image editing to preserve faces and composition.</div>
+    </div>
+
+    <div id="box_openai" class="prov-box">
+      <label for="openai_api_key">OpenAI API Key</label>
+      <input type="password" id="openai_api_key" placeholder="sk-...">
+      <label for="openai_model">Model</label>
+      <input type="text" id="openai_model">
+    </div>
+
+    <div id="box_ollama" class="prov-box">
+      <label for="ollama_url">Ollama Base URL</label>
+      <input type="text" id="ollama_url">
+      <label for="ollama_model">Image Model Name (e.g. x/flux2-klein:4b or x/z-image-turbo)</label>
+      <input type="text" id="ollama_model">
+      <div class="hint">Runs 100% locally via Ollama /api/generate. Supports both Text-to-Image and Photo Restyle (images: [base64]) with x/flux2-klein:4b.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>2. Folders &amp; Export Preferences</h3>
+    <label class="chk"><input type="checkbox" id="ai_auto_save"> Auto-save every generated or restyled AI artwork to folder</label>
+    <label for="ai_save_dir">AI Art Auto-Save Folder</label>
+    <input type="text" id="ai_save_dir">
+
+    <label for="export_mode">3MF / STL / SVG Export Mode</label>
+    <select id="export_mode">
+      <option value="download">Instant Download (Recommended — OrcaSlicer default)</option>
+      <option value="custom_folder">Also Save Directly to Custom Export Folder</option>
+    </select>
+    <label for="custom_export_dir">Custom Export Folder</label>
+    <input type="text" id="custom_export_dir">
+  </div>
+
+  <div class="row">
+    <button class="primary" id="btnSave">Save Configuration</button>
+    <button id="btnReload">Reload Saved</button>
+  </div>
+  <div id="status" class="status"></div>
+
+<script>
+const INIT_CFG = {cfg_json};
+const FIELDS = [
+  "ai_provider","cf_account_id","cf_api_token","cf_model",
+  "pollinations_api_key","pollinations_model","hf_token","hf_model",
+  "gemini_api_key","gemini_model","openai_api_key","openai_model",
+  "ollama_url","ollama_model","ai_save_dir","export_mode","custom_export_dir"
+];
+
+function sendHost(msg) {{
+  const s = JSON.stringify(msg);
+  if (window.orca && typeof window.orca.postMessage === "function") window.orca.postMessage(s);
+  else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.orca) window.webkit.messageHandlers.orca.postMessage(s);
+  else if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") window.chrome.webview.postMessage(s);
+  else window.parent.postMessage(s, "*");
+}}
+
+function syncProvBoxes() {{
+  const p = document.getElementById("ai_provider").value;
+  document.querySelectorAll(".prov-box").forEach(el => el.classList.remove("active"));
+  const b = document.getElementById("box_" + p);
+  if (b) b.classList.add("active");
+}}
+
+function applyCfg(c) {{
+  if (!c) return;
+  FIELDS.forEach(k => {{
+    const el = document.getElementById(k);
+    if (el && c[k] !== undefined) el.value = String(c[k]);
+  }});
+  const chk = document.getElementById("ai_auto_save");
+  if (chk && c.ai_auto_save !== undefined) chk.checked = Boolean(c.ai_auto_save);
+  syncProvBoxes();
+}}
+
+function collectCfg() {{
+  const out = {{}};
+  FIELDS.forEach(k => {{
+    const el = document.getElementById(k);
+    if (el) out[k] = el.value.trim();
+  }});
+  out.ai_auto_save = document.getElementById("ai_auto_save").checked;
+  return out;
+}}
+
+document.getElementById("ai_provider").addEventListener("change", syncProvBoxes);
+document.getElementById("btnSave").onclick = () => {{
+  const cfg = collectCfg();
+  if (window.orca && typeof window.orca.saveConfig === "function") {{
+    try {{ window.orca.saveConfig(cfg); }} catch(_) {{}}
+  }}
+  sendHost({{ action: "save_config", config: cfg }});
+  const st = document.getElementById("status");
+  st.className = "status ok";
+  st.textContent = "Configuration saved! Return to Orca Filament Painting Studio to generate or restyle art.";
+}};
+document.getElementById("btnReload").onclick = () => sendHost({{ action: "get_config" }});
+
+function onHost(raw) {{
+  let d = raw;
+  if (typeof raw === "string") {{ try {{ d = JSON.parse(raw); }} catch(_) {{ return; }} }}
+  if (!d) return;
+  if (d.action === "config_data" && d.config) {{
+    applyCfg(d.config);
+    if (d.saved) {{
+      document.getElementById("status").className = "status ok";
+      document.getElementById("status").textContent = "Configuration saved! Return to Orca Filament Painting Studio to generate or restyle art.";
+    }}
+  }}
+}}
+if (window.orca && typeof window.orca.onMessage === "function") window.orca.onMessage(onHost);
+window.__orca_on_message = onHost;
+window.addEventListener("message", ev => {{ if (ev && ev.data) onHost(ev.data); }});
+
+applyCfg(INIT_CFG);
+</script>
+</body>
+</html>"""
+
+
+
 def get_html() -> str:
     return build_ui_html()
 
@@ -4358,28 +5576,61 @@ def _dispatch_message(raw: Any, post_fn: Any) -> Dict[str, Any]:
         action = str(data.get("action") or "preview")
         params = data.get("params") or {}
 
-        if action == "auto_match_palette":
+        if action == "get_config":
+            res: Dict[str, Any] = {"ok": True, "action": "config_data", "config": _CONFIG_STORE.load()}
+        elif action == "save_config":
+            saved_cfg = _CONFIG_STORE.save(data.get("config") or {})
+            res = {"ok": True, "action": "config_data", "config": saved_cfg, "saved": True}
+        elif action == "get_config_summary":
+            res = {"ok": True, "action": "config_summary", "summary": _CONFIG_STORE.public_summary()}
+        elif action == "generate_ai_art":
+            res = _generate_ai_artwork(str(data.get("prompt") or ""), _CONFIG_STORE.load())
+            res.setdefault("action", "ai_art_ready")
+        elif action == "restyle_photo":
+            res = _restyle_uploaded_photo(
+                str(data.get("prompt") or ""),
+                str(data.get("image_data_url") or ""),
+                float(data.get("strength") or 0.58),
+                _CONFIG_STORE.load(),
+            )
+            res.setdefault("action", "restyle_art_ready")
+        elif action == "auto_match_palette":
             n_col = max(3, min(6, len(params.get("filaments") or []) or 5))
-            fils = _ENGINE.auto_match_palette(params, n_colors=n_col)
-            res: Dict[str, Any] = {
+            with _ENGINE_LOCK:
+                fils = _ENGINE.auto_match_palette(params, n_colors=n_col)
+            res = {
                 "ok": True,
                 "action": "auto_match_palette",
                 "filaments": fils,
                 "map_mode": "color_match",
             }
         elif action == "auto_optimize":
-            fils = _ENGINE.auto_optimize_swaps(params)
+            with _ENGINE_LOCK:
+                fils = _ENGINE.auto_optimize_swaps(params)
             res = {"ok": True, "action": "auto_optimize", "filaments": fils}
         elif action in ("export_3mf", "export_stl", "export_svg", "export_base_stl"):
-            res = _ENGINE.generate_painting(params, for_export=True)
+            with _ENGINE_LOCK:
+                res = _ENGINE.generate_painting(params, for_export=True)
             fmt_map = {"export_3mf": "3mf", "export_stl": "stl", "export_svg": "svg", "export_base_stl": "base_stl"}
-            res["download_format"] = fmt_map[action]
+            fmt = fmt_map[action]
+            res["download_format"] = fmt
+            b64_key = f"b64_{fmt}"
+            fname = str(res.get("filename") or "filament_painting.3mf")
+            if fmt == "stl":
+                fname = fname.replace(".3mf", ".stl")
+            elif fmt == "base_stl":
+                fname = fname.replace(".3mf", "_base.stl")
+            elif fmt == "svg":
+                fname = fname.replace(".3mf", ".svg")
+            saved_custom = _maybe_save_custom_export(str(res.get(b64_key) or ""), fname) if res.get(b64_key) else ""
+            extra = f" | Saved to {saved_custom}" if saved_custom else ""
             res["status_note"] = (
-                f"Exported watertight {res['download_format'].upper()} "
-                f"({res['triangles']:,} tris, {res['open_edges']} open edges)!"
+                f"Exported watertight {fmt.upper()} "
+                f"({res['triangles']:,} tris, {res['open_edges']} open edges)!{extra}"
             )
         else:
-            res = _ENGINE.generate_painting(params, for_export=False)
+            with _ENGINE_LOCK:
+                res = _ENGINE.generate_painting(params, for_export=False)
     except Exception as exc:
         res = {"ok": False, "error": str(exc)}
     try:
@@ -4445,7 +5696,11 @@ class FilamentPaintingPageCapability(_PagesBase):
         return PLUGIN_NAME
 
     def has_config_ui(self) -> bool:
-        return False
+        return True
+
+    def get_config_ui(self) -> str:
+        _CONFIG_STORE.bind_cap(self)
+        return build_config_ui_html(self)
 
     def get_ui(self) -> str:
         return get_html()
@@ -4461,6 +5716,18 @@ class FilamentPaintingPageCapability(_PagesBase):
 class FilamentPaintingScriptCapability(_ScriptBase):
     def get_name(self) -> str:
         return PLUGIN_NAME
+
+    def has_config_ui(self) -> bool:
+        return True
+
+    def get_config_ui(self) -> str:
+        _CONFIG_STORE.bind_cap(self)
+        return build_config_ui_html(self)
+
+    def on_message(self, raw: Any) -> None:
+        _CONFIG_STORE.bind_cap(self)
+        post_fn = (lambda m: self.post_message(json.dumps(m))) if hasattr(self, "post_message") else (lambda _m: None)
+        _dispatch_message(raw, post_fn)
 
     def on_unload(self) -> None:
         _close_dock()
@@ -4542,7 +5809,7 @@ def _run_self_tests() -> None:
         json.dumps(r_ls["preview_3d"])
         print(f"PASS line_stand_{ls_ts:15s} -> tris={r_ls['triangles']:6d} | oe={r_ls['open_edges']} | {r_ls['elapsed_ms']:5.1f} ms")
 
-    print("ALL 14 FILAMENT PAINTING STUDIO v1.2.0 TESTS PASSED (0 OPEN EDGES, JSON-SAFE 3D)!")
+    print("ALL 14 FILAMENT PAINTING STUDIO v1.3.0 TESTS PASSED (0 OPEN EDGES, JSON-SAFE 3D)!")
 
 
 if __name__ == "__main__":

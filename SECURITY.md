@@ -1,8 +1,6 @@
-# Security Policy
+# Security Policy — Orca Gridfinity Studio
 
-**Orca Filament Painting Studio** is designed as a 100% offline, strictly **Low-Risk** OrcaSlicer plugin:
-- Zero network requests, telemetry, or external API calls.
-- Zero shell execution (`subprocess`, `os.system`), dynamic code execution (`eval`, `exec`), or raw filesystem writes.
-- All optical simulation, heightfield meshing, and `.3MF` / `.STL` packaging runs strictly in-memory.
-
-If you discover any security or stability issue, please open a GitHub issue on `hdonin/orca-filament-painting-studio`.
+- **100% Offline:** This plugin makes zero network connections and uses zero external executables.
+- **Minimal Dependencies:** Uses only Python 3.12+ standard library and NumPy.
+- **Local File Access:** Writes generated `.3MF` / `.STL` models only to the OS temporary directory (`tempfile.gettempdir()/orca_gridfinity_studio`) for loading onto the OrcaSlicer build plate.
+- **Reporting Issues:** Please open a GitHub issue on `hdonin/orca-gridfinity-studio`.
